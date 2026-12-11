@@ -1,0 +1,16 @@
+{
+  "name": "Oh Hell",
+  "short_name": "Oh Hell",
+  "description": "O clássico jogo de vazas, online com os amigos",
+  "lang": "pt-BR",
+  "start_url": "/",
+  "scope": "/",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "orientation": "any",
+  "background_color": "#070d18",
+  "theme_color": "#070d18",
+  "icons": [
+    { "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

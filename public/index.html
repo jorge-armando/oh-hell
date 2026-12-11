@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#070d18">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Oh Hell">
+  <meta name="format-detection" content="telephone=no">
+  <title>Oh Hell</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;700&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- Tela 1: apresentação -->
+  <section id="screen-splash" class="screen active">
+    <div class="splash-bg" id="splash-cards" aria-hidden="true"></div>
+    <div class="splash-content">
+      <h1 class="logo">Oh <span>Hell</span></h1>
+      <p class="tagline" data-i18n>O clássico jogo de vazas, online com os amigos</p>
+      <button id="btn-play" class="btn btn-primary btn-xl" data-i18n>Jogar</button>
+      <p class="splash-foot" data-i18n>2 a 8 jogadores · uma mesa, muita treta</p>
+    </div>
+  </section>
+
+  <!-- Tela 2: nome -->
+  <section id="screen-name" class="screen">
+    <div class="panel panel-sm">
+      <h2 data-i18n>Como quer ser chamado?</h2>
+      <form id="name-form" autocomplete="off">
+        <input id="name-input" type="text" maxlength="16" placeholder="Seu nome" spellcheck="false" data-i18n-attr="placeholder">
+        <button class="btn btn-primary" type="submit" data-i18n>Continuar</button>
+      </form>
+      <p id="name-error" class="error"></p>
+      <button id="btn-back-splash" class="btn btn-ghost btn-sm hidden" type="button" data-i18n>Voltar</button>
+    </div>
+  </section>
+
+  <!-- Tela 3: criar ou entrar numa sala -->
+  <!-- tutorial interativo (public/learn.js): perguntas curtas sobre as regras -->
+  <section id="screen-learn" class="screen">
+    <div class="panel panel-learn">
+      <h2 class="lrn-title" data-i18n>Aprenda a jogar</h2>
+      <div id="learn-body"></div>
+    </div>
+  </section>
+
+  <section id="screen-rooms" class="screen">
+    <div class="panel panel-sm panel-rooms">
+      <h2 id="rooms-title">E agora?</h2>
+      <p class="muted rooms-sub" id="rooms-sub"></p>
+
+      <!-- escolha: criar ou entrar -->
+      <div id="rooms-choice" class="rooms-pane rooms-choice">
+        <button id="btn-show-join" class="btn btn-primary" type="button" data-i18n>Entrar numa sala</button>
+        <button id="btn-show-create" class="btn" type="button" data-i18n>Criar sala</button>
+        <button id="btn-learn" class="btn btn-ghost rooms-learn" type="button"><span aria-hidden="true">🎓</span> <span data-i18n>Tutorial</span></button>
+      </div>
+
+      <!-- lista de salas abertas -->
+      <div id="rooms-join" class="rooms-pane hidden">
+        <ul id="room-list" class="room-list"></ul>
+        <p id="room-empty" class="muted room-empty hidden" data-i18n>Nenhuma sala aberta ainda.</p>
+      </div>
+
+      <!-- criar sala: só com a chave secreta -->
+      <form id="create-form" class="rooms-pane create-form hidden" autocomplete="off">
+        <label class="field"><span data-i18n>Nome da sala</span>
+          <input id="create-name" type="text" maxlength="24" spellcheck="false" placeholder="Ex.: Mesa da firma" data-i18n-attr="placeholder">
+        </label>
+        <label class="field"><span data-i18n>Senha <small class="muted">(opcional)</small></span>
+          <input id="create-pass" type="password" maxlength="32" autocomplete="new-password" placeholder="Deixe vazio para sala aberta" data-i18n-attr="placeholder">
+        </label>
+        <label class="field"><span data-i18n>Chave secreta</span>
+          <input id="create-key" type="password" autocomplete="off" spellcheck="false" placeholder="Só quem tem a chave cria salas" data-i18n-attr="placeholder">
+        </label>
+        <button class="btn btn-primary" type="submit" data-i18n>Criar e entrar</button>
+      </form>
+
+      <p id="rooms-error" class="error"></p>
+      <button id="btn-back-rooms" class="btn btn-ghost btn-sm hidden" type="button" data-i18n>Voltar</button>
+    </div>
+  </section>
+
+  <!-- Tela 4: lobby -->
+  <section id="screen-lobby" class="screen">
+    <!-- lobby-wrap: no desktop o "← Sair da sala" fica aqui, fora do painel, em cima à esquerda -->
+    <div class="lobby-wrap">
+    <div class="panel panel-lobby">
+      <header class="lobby-head">
+        <div>
+          <h2 id="lobby-title">Sala</h2>
+          <p class="muted" id="lobby-count"></p>
+        </div>
+        <div class="lobby-head-actions">
+          <button id="btn-delete-room" class="btn btn-ghost btn-sm btn-ghost-danger" type="button" data-i18n>Excluir sala</button>
+          <button id="btn-steal-leader" class="btn btn-ghost btn-sm hidden" type="button" data-i18n>Roubar líder</button>
+          <button id="btn-leave" class="btn btn-ghost btn-sm hidden" type="button" data-i18n>Sair da sala</button>
+        </div>
+      </header>
+      <!-- excluir a sala por dentro: pede a chave secreta (o servidor confere) -->
+      <form id="lobby-delete" class="lobby-delete hidden" autocomplete="off">
+        <span class="lobby-delete-text" data-i18n>Excluir esta sala? Todos voltam para a lista de salas.</span>
+        <input id="lobby-delete-key" type="password" autocomplete="off" spellcheck="false" placeholder="Chave secreta" data-i18n-attr="placeholder">
+        <button class="btn btn-danger btn-sm" type="submit" data-i18n>Excluir sala</button>
+        <button id="lobby-delete-cancel" class="btn btn-ghost btn-sm" type="button" data-i18n>Cancelar</button>
+        <p id="lobby-delete-error" class="error"></p>
+      </form>
+      <!-- roubar a liderança: qualquer um pode tentar, mas precisa da chave secreta (o servidor confere) -->
+      <form id="lobby-steal" class="lobby-delete lobby-steal hidden" autocomplete="off">
+        <span class="lobby-delete-text" data-i18n>Assumir a liderança da sala? Precisa da chave secreta.</span>
+        <input id="lobby-steal-key" type="password" autocomplete="off" spellcheck="false" placeholder="Chave secreta" data-i18n-attr="placeholder">
+        <button class="btn btn-primary btn-sm" type="submit" data-i18n>Virar líder</button>
+        <button id="lobby-steal-cancel" class="btn btn-ghost btn-sm" type="button" data-i18n>Cancelar</button>
+        <p id="lobby-steal-error" class="error"></p>
+      </form>
+      <div id="lobby-banner" class="banner hidden"></div>
+
+      <div class="lobby-body">
+        <!-- passo 1: escolha pessoal -->
+        <section class="lobby-card lobby-deck" aria-labelledby="deck-title">
+          <h3 class="sec-title" id="deck-title" data-i18n>Escolha seu baralho</h3>
+          <!-- os baralhos para escolher em cima; a descrição do escolhido embaixo -->
+          <div id="skin-grid" class="skin-grid" role="radiogroup" aria-labelledby="deck-title"></div>
+          <div id="deck-hero" class="deck-hero" aria-live="polite"></div>
+        </section>
+
+        <!-- passo 2: a sala -->
+        <section class="lobby-card lobby-room" aria-labelledby="room-title">
+          <h3 class="sec-title" id="room-title" data-i18n>Jogadores na sala</h3>
+          <ul id="lobby-players" class="player-list"></ul>
+          <!-- bots: só o líder adiciona (server/ai.js joga por eles) -->
+          <div id="bot-controls" class="bot-controls hidden">
+            <span class="settings-label" data-i18n>Adicionar bot</span>
+            <button type="button" class="btn btn-sm" data-add-bot="static" data-i18n>🤖 Estático</button>
+            <button type="button" class="btn btn-sm" data-add-bot="claude" data-i18n>✨ Claude</button>
+            <small id="bot-claude-off" class="muted bot-note hidden" data-i18n>Sem chave da API da Anthropic no servidor: os bots Claude jogam como Estático.</small>
+          </div>
+          <div class="lobby-settings">
+            <div class="settings-text">
+              <span class="settings-label" data-i18n>Vidas por jogador</span>
+              <small class="muted" id="lives-help"></small>
+            </div>
+            <div class="lives-stepper" id="lives-stepper">
+              <span class="lives-heart" aria-hidden="true">♥</span>
+              <button type="button" class="step" data-step="-1" aria-label="Menos vidas" data-i18n-attr="aria-label">−</button>
+              <label class="lives-field">
+                <input id="lives-input" type="number" min="1" max="30" step="1" inputmode="numeric" aria-label="Vidas por jogador" data-i18n-attr="aria-label">
+              </label>
+              <button type="button" class="step" data-step="1" aria-label="Mais vidas" data-i18n-attr="aria-label">+</button>
+            </div>
+          </div>
+          <!-- opções da partida: só o líder edita -->
+          <div class="lobby-settings match-opt">
+            <div class="settings-text">
+              <span class="settings-label" data-i18n>Máximo de cartas</span>
+              <small class="muted" id="opt-max-help"></small>
+            </div>
+            <div class="lives-stepper" id="opt-max-stepper">
+              <button type="button" class="step" data-step="-1" aria-label="Menos cartas" data-i18n-attr="aria-label">−</button>
+              <span class="opt-value" id="opt-max-value">7</span>
+              <button type="button" class="step" data-step="1" aria-label="Mais cartas" data-i18n-attr="aria-label">+</button>
+            </div>
+          </div>
+          <div class="lobby-settings match-opt">
+            <div class="settings-text">
+              <span class="settings-label" data-i18n>Mínimo de cartas</span>
+              <small class="muted" id="opt-min-help"></small>
+            </div>
+            <div class="lives-stepper" id="opt-min-stepper">
+              <button type="button" class="step" data-step="-1" aria-label="Menos cartas no mínimo" data-i18n-attr="aria-label">−</button>
+              <span class="opt-value" id="opt-min-value">1</span>
+              <button type="button" class="step" data-step="1" aria-label="Mais cartas no mínimo" data-i18n-attr="aria-label">+</button>
+            </div>
+          </div>
+          <div class="lobby-settings match-opt">
+            <div class="settings-text">
+              <span class="settings-label" data-i18n>Sequência de cartas</span>
+              <small class="muted" id="opt-order-help"></small>
+            </div>
+            <div class="segmented" id="opt-order" role="radiogroup" aria-label="Sequência de cartas" data-i18n-attr="aria-label">
+              <button type="button" data-value="up" data-i18n>Crescente</button>
+              <button type="button" data-value="down" data-i18n>Decrescente</button>
+            </div>
+          </div>
+          <div class="lobby-settings match-opt end-opt">
+            <div class="settings-text">
+              <span class="settings-label" data-i18n>No fim da sequência</span>
+              <small class="muted" id="opt-end-help"></small>
+            </div>
+            <div class="segmented" id="opt-end" role="radiogroup" aria-label="No fim da sequência" data-i18n-attr="aria-label">
+              <button type="button" data-value="stay" data-i18n>Fica no limite</button>
+              <button type="button" data-value="restart" data-i18n>Recomeça</button>
+              <button type="button" data-value="bounce" data-i18n>Vira e volta</button>
+            </div>
+          </div>
+          <div class="lobby-settings match-opt">
+            <div class="settings-text">
+              <span class="settings-label" data-i18n>Rodada virada para baixo</span>
+              <small class="muted" id="opt-blind-help"></small>
+            </div>
+            <!-- Sim/Não: com Não nenhuma rodada é virada para baixo (o número some) -->
+            <div class="opt-controls">
+              <div class="segmented" id="opt-blind-on" role="radiogroup" aria-label="Rodada virada para baixo" data-i18n-attr="aria-label">
+                <button type="button" data-value="true" data-i18n>Sim</button>
+                <button type="button" data-value="false" data-i18n>Não</button>
+              </div>
+              <div class="lives-stepper" id="opt-blind-stepper">
+                <button type="button" class="step" data-step="-1" aria-label="Rodada cega com menos cartas" data-i18n-attr="aria-label">−</button>
+                <span class="opt-value" id="opt-blind-value">1</span>
+                <button type="button" class="step" data-step="1" aria-label="Rodada cega com mais cartas" data-i18n-attr="aria-label">+</button>
+              </div>
+            </div>
+          </div>
+          <!-- tempo por vez (1min30 por padrão) para apostar ou jogar, senão o jogo joga por ele -->
+          <div class="lobby-settings match-opt">
+            <div class="settings-text">
+              <span class="settings-label" data-i18n>Tempo por vez</span>
+              <small class="muted" id="opt-turn-help"></small>
+            </div>
+            <div class="opt-controls">
+              <div class="segmented" id="opt-turn-limit" role="radiogroup" aria-label="Tempo por vez" data-i18n-attr="aria-label">
+                <button type="button" data-value="true" data-i18n>Sim</button>
+                <button type="button" data-value="false" data-i18n>Não</button>
+              </div>
+              <div class="lives-stepper" id="opt-turn-stepper">
+                <button type="button" class="step" data-step="-5" aria-label="Menos tempo por vez" data-i18n-attr="aria-label">−</button>
+                <span class="opt-value" id="opt-turn-value">1:30</span>
+                <button type="button" class="step" data-step="5" aria-label="Mais tempo por vez" data-i18n-attr="aria-label">+</button>
+              </div>
+            </div>
+          </div>
+          <!-- ambiente em volta da mesa (public/env.js) -->
+          <div class="lobby-settings match-opt env-opt">
+            <div class="settings-text">
+              <span class="settings-label" data-i18n>Ambiente da mesa</span>
+              <small class="muted" id="opt-env-help"></small>
+            </div>
+            <div class="env-chips" id="opt-env" role="radiogroup" aria-label="Ambiente da mesa" data-i18n-attr="aria-label"></div>
+          </div>
+        </section>
+      </div>
+
+      <!-- ação principal sempre visível -->
+      <footer class="lobby-footer">
+        <p id="start-hint" class="start-hint" aria-live="polite"></p>
+        <div class="lobby-actions">
+          <button id="btn-ready" class="btn btn-primary btn-ready" type="button" data-silent="1">Estou pronto</button>
+          <button id="btn-start" class="btn btn-primary" type="button" data-silent="1" data-i18n>Começar partida</button>
+        </div>
+      </footer>
+    </div>
+    </div>
+  </section>
+
+  <!-- Tela 5: jogo -->
+  <section id="screen-game" class="screen">
+    <div class="ambient" aria-hidden="true"></div>
+    <div class="hud">
+      <div class="hud-left">
+        <span class="logo-small">Oh <span>Hell</span></span>
+        <div id="hud-round" class="pills"></div>
+        <button id="btn-scoreboard" class="btn btn-sm hud-btn" type="button" data-silent="1" title="Mostrar ou esconder o placar" data-i18n data-i18n-attr="title">Placar</button>
+      </div>
+      <div class="hud-center" id="hud-msg"></div>
+    </div>
+    <!-- assistindo de fora: entrou na sala com a partida em andamento -->
+    <div id="spectator-bar" class="spectator-bar hidden" role="status"><span aria-hidden="true">👁</span> <span data-i18n>Assistindo · você entra na próxima partida</span></div>
+
+    <aside id="scoreboard" class="scoreboard">
+      <div class="sb-head"><b data-i18n style="font-weight:inherit">Placar</b> <span id="sb-round"></span></div>
+      <ul id="sb-list"></ul>
+      <div class="sb-order" id="sb-order"></div>
+    </aside>
+
+    <div class="table-area">
+      <div class="table" id="table">
+        <div class="table-rim"></div>
+        <div class="table-felt"></div>
+        <div class="deck" id="deck" aria-hidden="true"></div>
+        <div class="vira-slot" id="vira-slot"></div>
+        <div id="trick"></div>
+        <div id="seats"></div>
+      </div>
+      <div id="big-banner" class="big-banner" aria-live="polite"></div>
+      <div id="bet-prompt" class="bet-prompt hidden" role="dialog" aria-label="Sua aposta" data-i18n-attr="aria-label"></div>
+      <div id="side-bet" class="side-bet hidden" aria-live="polite"></div>
+    </div>
+
+    <div class="bottom-bar">
+      <div class="me-zone">
+        <div id="me-badge" class="me-badge"></div>
+        <div class="power-btns">
+          <button id="btn-pow-personal" class="ult-btn personal none" type="button" data-silent="1"></button>
+          <button id="btn-pow-global" class="ult-btn global none" type="button" data-silent="1"></button>
+        </div>
+      </div>
+      <div id="my-hand" class="my-hand"></div>
+      <div id="action-panel" class="action-panel"></div>
+    </div>
+
+    <div id="overlay" class="overlay hidden"></div>
+  </section>
+
+  <!-- fim da partida: classificação e estatísticas (fica até "Voltar ao lobby") -->
+  <div id="end-screen" class="end-screen hidden" role="dialog" aria-modal="true" aria-label="Fim da partida" data-i18n-attr="aria-label"></div>
+
+  <div id="toasts" class="toasts"></div>
+  <div id="conn-banner" class="conn-banner hidden" data-i18n>Conexão perdida. Reconectando…</div>
+  <!-- chat da sala: histórico com rodada e vaza de cada mensagem -->
+  <aside id="chat-panel" class="chat-panel hidden" aria-label="Chat">
+    <header class="chat-head"><b>Chat</b><small class="muted" data-i18n>rodada · vaza de cada mensagem</small><button type="button" id="chat-close" class="chat-x" aria-label="Fechar o chat" data-i18n-attr="aria-label">×</button></header>
+    <ol id="chat-list" class="chat-list" aria-live="polite"></ol>
+    <form id="chat-form" class="chat-form" autocomplete="off">
+      <input id="chat-input" type="text" maxlength="200" placeholder="Escreva uma mensagem…" aria-label="Mensagem" data-i18n-attr="placeholder,aria-label">
+      <button type="submit" class="btn btn-primary btn-sm" data-i18n>Enviar</button>
+    </form>
+  </aside>
+  <!-- histórico de avisos: tudo que apareceu na tela, com a rodada e a vaza -->
+  <aside id="log-panel" class="chat-panel log-panel hidden" aria-label="Histórico de avisos" data-i18n-attr="aria-label">
+    <header class="chat-head"><b data-i18n>Histórico</b><small class="muted" data-i18n>rodada · vaza de cada aviso</small><button type="button" id="log-close" class="chat-x" aria-label="Fechar o histórico" data-i18n-attr="aria-label">×</button></header>
+    <ol id="log-list" class="chat-list log-list"></ol>
+  </aside>
+  <!-- voltar: no canto superior esquerdo do painel das telas fora da partida (texto, ação e lugar mudam com a tela, ver app.js) -->
+  <button id="btn-top-back" class="btn btn-ghost btn-sm top-back hidden" type="button"><span aria-hidden="true">←</span> <span class="top-back-label"></span></button>
+  <div class="top-actions">
+    <div class="lang-switch" id="lang-switch" role="radiogroup" aria-label="Idioma" data-i18n-attr="aria-label">
+      <button type="button" data-lang="pt" role="radio" data-silent="1">PT</button>
+      <button type="button" data-lang="en" role="radio" data-silent="1">EN</button>
+    </div>
+    <button id="btn-tutorial" class="btn-icon" type="button" title="Como jogar" aria-label="Como jogar" data-i18n-attr="title,aria-label" aria-haspopup="dialog">?</button>
+    <button id="btn-mute" class="btn-icon" type="button" title="Som" data-silent="1">🔊</button>
+    <button id="btn-chat" class="btn-icon chat-btn" type="button" title="Chat" aria-label="Abrir o chat" data-i18n-attr="aria-label" aria-controls="chat-panel" aria-expanded="false" data-silent="1">💬<span id="chat-badge" class="chat-badge hidden"></span></button>
+    <button id="btn-log" class="btn-icon log-btn" type="button" title="Histórico de avisos" aria-label="Abrir o histórico de avisos" data-i18n-attr="title,aria-label" aria-controls="log-panel" aria-expanded="false" data-silent="1">📜</button>
+    <button id="btn-fullscreen" class="btn-icon" type="button" title="Tela cheia" data-silent="1" data-i18n-attr="title">⛶</button>
+    <button id="btn-quit" class="btn-icon quit-btn" type="button" title="Sair da sala" data-i18n-attr="title"><span aria-hidden="true">🚪</span><span class="quit-label" data-i18n>Sair da sala</span></button>
+  </div>
+  <!-- sair da sala no meio da partida: confirma antes (quem sai é eliminado) -->
+  <!-- tutorial: o texto em PT ou EN aparece conforme o idioma (atributo lang do <html>) -->
+  <dialog id="tutorial-dialog" class="tutorial-dialog" aria-labelledby="tutorial-title">
+    <form method="dialog" class="tut-close-form">
+      <button class="tut-close" type="submit" aria-label="Fechar" data-i18n-attr="aria-label">×</button>
+    </form>
+    <div class="tut-body tut-pt" lang="pt-BR">
+      <h2 id="tutorial-title">Oh Hell - Como jogar</h2>
+      <p><b>Baralho:</b> 40 cartas. Os 8, 9 e 10 são retirados do baralho.</p>
+      <p><b>Força das cartas (mais fraca → mais forte)</b><br>4 · 5 · 6 · 7 · 10 · 11 · 12 · 1 · 2 · 3 · <b>manilhas</b></p>
+      <p><b>Manilhas:</b> Depois de dar as cartas, vira-se uma carta. A carta logo acima dela é a manilha nesta mão. Por exemplo, se virar um 7, os 10 são manilhas. Se virar um 3, os 4 são manilhas.</p>
+      <p><b>Ordem das manilhas (mais fraca → mais forte):</b> ♦ Ouros · ♠ Espadas · ♥ Copas · ♣ Paus</p>
+      <hr>
+      <p><b>Aposta:</b> Diga quantas vazas você vai ganhar. Quem deu as cartas aposta por último, e a soma das apostas não pode ser igual ao número de vazas da mão.<br>
+      <i>Exemplo:</i> A mão tem 2 cartas. Ana diz 1. Bob deu as cartas, então ele não pode dizer 1, porque 1 + 1 = 2. Ele tem que dizer 0 ou 2.<br>
+      Essa regra garante que alguém perca uma vida em cada rodada.</p>
+      <p><b>Jogo:</b> A carta mais forte ganha a vaza. Se as duas cartas mais fortes forem gêmeas, elas se anulam e a próxima mais forte ganha.<br>
+      <i>Exemplo:</i> Ana joga um 5 e Bob joga um 3. O 3 vence o 5, então Bob ganha.<br>
+      <i>Exemplo (gêmeas):</i> Ana joga um 3, Bob joga um 3 e Cai joga um 7. Os 3 se anulam, então Cai ganha.</p>
+      <p><b>Pontuação:</b> Comece com 5 vidas. Cada vaza de diferença da sua aposta custa uma vida.<br>
+      <i>Exemplo:</i> Você disse 1 e ganhou 1, então continua com 5 vidas. Você disse 1 e ganhou 0, então perde 1 e fica com 4.<br>
+      O objetivo é ser o último vivo.</p>
+      <p><b>A primeira rodada é especial</b>: é a única rodada em que você não vê a própria carta, mas vê as de todos os outros.</p>
+    </div>
+    <div class="tut-body tut-en" lang="en">
+      <h2>Oh hell - How to play</h2>
+      <p><b>Deck:</b> 40 cards. 8s, 9s and 10s are removed from the deck.</p>
+      <p><b>Card strength (weakest → strongest)</b><br>4 · 5 · 6 · 7 · 10 · 11 · 12 · 1 · 2 · 3 · <b>trumps</b></p>
+      <p><b>Trumps:</b> After dealing, turn up one card. The rank right above it is trump this hand. For example, if a 7 is turned up, the 10s are trumps. If a 3 is turned up, the 4s are trumps.</p>
+      <p><b>Trump order (weakest → strongest):</b> ♦ Diamonds · ♠ Spades · ♥ Hearts · ♣ Clubs</p>
+      <hr>
+      <p><b>Bid:</b> Say how many tricks you’ll win. The dealer goes last, and the bids can’t add up to the number of tricks in the hand.<br>
+      <i>Example:</i> The hand has 2 cards. Ana says 1. Bob is the dealer, so he can’t say 1, because 1 + 1 = 2. He has to say 0 or 2.<br>
+      This rule ensures that someone loses a life each round.</p>
+      <p><b>Play:</b> The strongest card wins the trick. If the two strongest cards are twins, they cancel and the next strongest card wins.<br>
+      <i>Example:</i> Ana plays a 5 and Bob plays a 3. A 3 beats a 5, so Bob wins.<br>
+      <i>Example (twins):</i> Ana plays a 3, Bob plays a 3, and Cai plays a 7. The 3s cancel, so Cai wins.</p>
+      <p><b>Score:</b> Start with 5 lives. Each trick you’re off from your bid costs one life.<br>
+      <i>Example:</i> You said 1 and won 1, so you keep 5 lives. You said 1 and won 0, so you lose 1 and have 4 left.<br>
+      The goal is to be the last person alive.</p>
+      <p><b>The first round is special</b>: it’s the only round where you can’t see your own card, but you can see everyone else’s.</p>
+    </div>
+  </dialog>
+  <dialog id="quit-dialog" class="quit-dialog" aria-labelledby="quit-title">
+    <form method="dialog">
+      <h3 id="quit-title" data-i18n>Tem certeza que quer sair da sala?</h3>
+      <p class="muted quit-player" data-i18n>Você é eliminado e a partida continua sem você.</p>
+      <p class="muted quit-spectator" data-i18n>Você para de assistir e volta para a lista de salas.</p>
+      <div class="quit-actions">
+        <button class="btn btn-ghost" value="cancel" type="submit" data-i18n>Cancelar</button>
+        <button class="btn btn-danger" value="quit" type="submit" data-i18n>Confirmar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="i18n.js"></script>
+  <script src="tooltip.js"></script>
+  <script src="lang/en-ui.js"></script>
+  <script src="lang/en-app.js"></script>
+  <script src="skins.js"></script>
+  <script src="skins/deco.js"></script>
+  <script src="skins/ukiyo.js"></script>
+  <script src="skins/tarot.js"></script>
+  <script src="skins/steam.js"></script>
+  <script src="skins/norse.js"></script>
+  <script src="skins/egito.js"></script>
+  <script src="skins/astro.js"></script>
+  <script src="skins/noir.js"></script>
+  <script src="skins/poquer.js"></script>
+  <script src="skins/terminal.js"></script>
+  <script src="cards.js"></script>
+  <script src="sfx.js"></script>
+  <script src="fx.js"></script>
+  <script src="clash.js"></script>
+  <script src="heat.js"></script>
+  <script src="env.js"></script>
+  <script src="powerfx.js"></script>
+  <!-- efeitos próprios dos baralhos (animação e trilha de manilha matou manilha) -->
+  <script src="decks/deco.js"></script>
+  <script src="decks/ukiyo.js"></script>
+  <script src="decks/tarot.js"></script>
+  <script src="decks/steam.js"></script>
+  <script src="decks/norse.js"></script>
+  <script src="decks/egito.js"></script>
+  <script src="decks/astro.js"></script>
+  <script src="decks/noir.js"></script>
+  <script src="learn.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
