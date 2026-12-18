@@ -5,6 +5,8 @@
 //   claude — pergunta a jogada para o Claude (API da Anthropic); se a API falhar, demorar ou
 //            devolver algo inválido, joga como o estático naquela vez (a mesa nunca trava)
 // O bot só enxerga o que um jogador enxergaria: decide em cima de game.viewFor(id do bot).
+// Jogo em duplas: todo bot joga como estático, pensando na dupla (teamView), e o mesmo estático
+// assume o lugar de quem caiu ou saiu (piloto automático) até ele voltar.
 
 const { RANK_ORDER, SUITS, createDeck } = require('./cards');
 
@@ -120,6 +122,17 @@ function staticPlay(view, botId, style = styleOf(botId)) {
       }
       return vary() ? pick(weakHalf).i : byStrength[0].i;
     }
+    // Jogo em duplas (teamView marca as cartas do parceiro como do bot): o parceiro já está levando
+    // a vaza. Se ninguém mais joga, ou se a carta dele é firme, não passa por cima nem empata com
+    // ela: joga uma mais fraca que a dele e guarda as fortes para as próximas vazas da dupla.
+    // (Cada um por si nunca entra aqui: o bot não tem carta na vaza antes de jogar.)
+    const ours = table.filter((t) => t.playerId === botId && t.card);
+    if (ours.length && visibleWinner(table, view) === botId) {
+      const top = ours.reduce((best, t) => (cardPower(t.card, view) > cardPower(best.card, view) ? t : best));
+      const topS = cardPower(top.card, view);
+      const under = byStrength.filter((x) => x.s < topS);
+      if (under.length && (!stillToPlay || winChance(top.card, view, stillToPlay + 1) > 0.45)) return vary() ? pick(under).i : under[0].i;
+    }
     const winners = byStrength.filter((x) => winsNow(x.c));
     if (!winners.length) return vary() ? pick(weakHalf).i : byStrength[0].i; // não ganha: descarta uma fraca
     if (!stillToPlay) return vary() ? pick(winners).i : winners[0].i; // último a jogar: qualquer uma que ganha
@@ -133,6 +146,26 @@ function staticPlay(view, botId, style = styleOf(botId)) {
   const losers = byStrength.filter((x) => !winsNow(x.c));
   if (losers.length) return vary() ? pick(losers).i : losers[losers.length - 1].i;
   return byStrength[0].i;
+}
+
+// Jogo em duplas: a mesma visão, mas com a aposta e as vazas da DUPLA no lugar das do bot (quando
+// todas as apostas da dupla já são conhecidas) e as cartas do parceiro na vaza marcadas como se
+// fossem do bot. Assim o staticPlay trata a carta vencedora do parceiro como "nossa": enquanto a
+// dupla precisa de vazas ele não passa por cima nem empata com o parceiro; com a dupla cheia, ele
+// descarta (ou anula a carta do parceiro de propósito: JINX).
+function teamView(view, botId) {
+  if (!view || !view.teamMode) return view;
+  const me = view.players.find((p) => p.id === botId);
+  if (!me || me.team == null) return view;
+  const mates = view.players.filter((p) => p.team === me.team && (p.alive || p.id === botId));
+  const partnerIds = new Set(mates.filter((p) => p.id !== botId).map((p) => p.id));
+  const out = { ...view };
+  if (mates.every((p) => p.bet != null)) {
+    const team = { ...me, bet: mates.reduce((a, p) => a + p.bet, 0), won: mates.reduce((a, p) => a + (p.won || 0), 0) };
+    out.players = view.players.map((p) => (p.id === botId ? team : p));
+  }
+  out.trick = (view.trick || []).map((t) => (partnerIds.has(t.playerId) ? { ...t, playerId: botId } : t));
+  return out;
 }
 
 // ---------- Claude ----------
@@ -260,7 +293,15 @@ function turnKey(game) {
 }
 
 function decideStatic(view, botId) {
-  return view.phase === 'betting' ? staticBet(view, botId) : staticPlay(view, botId);
+  const v = view.teamMode ? teamView(view, botId) : view;
+  return v.phase === 'betting' ? staticBet(v, botId) : staticPlay(v, botId);
+}
+
+// lugar jogado pelo servidor: bot de verdade ou, no jogo em duplas, quem está no piloto automático
+function isDriven(game, p) {
+  if (p.bot) return true;
+  const gp = game.byId(p.id);
+  return !!(gp && gp.autopilot);
 }
 
 function act(game, botId, phase, choice) {
@@ -271,7 +312,7 @@ function act(game, botId, phase, choice) {
 function drive(room) {
   const game = room.game;
   if (!game || game.finished) return;
-  const bot = room.players.find((p) => p.bot && p.inGame && p.id === game.turnId);
+  const bot = room.players.find((p) => p.inGame && p.id === game.turnId && isDriven(game, p));
   if (!bot || !['betting', 'playing'].includes(game.phase)) return;
   const key = turnKey(game);
   if (bot.thinking === key) return;
@@ -285,6 +326,11 @@ function drive(room) {
     setTimeout(() => {
       // a sala pode ter mudado enquanto o bot pensava (partida acabou, alguém usou poder...)
       if (room.game !== game || turnKey(game) !== key) return;
+      // quem estava no piloto automático voltou enquanto o bot pensava: a vez é dele de novo
+      if (!isDriven(game, bot)) {
+        bot.thinking = null;
+        return;
+      }
       let err = choice == null ? 'sem escolha' : act(game, bot.id, phase, choice);
       if (err && source === 'claude') {
         console.warn(`Bot ${bot.name}: jogada do Claude recusada (${err}); jogando como estático`);
@@ -295,7 +341,8 @@ function drive(room) {
   };
 
   const view = game.viewFor(bot.id);
-  if (bot.bot !== 'claude') return finish(decideStatic(view, bot.id), 'static');
+  // jogo em duplas: sempre o estático (o Claude não sabe jogar em dupla; piloto automático não tem p.bot)
+  if (bot.bot !== 'claude' || game.teamMode) return finish(decideStatic(view, bot.id), 'static');
   claudeChoice(view, bot.id, phase)
     .then((choice) => (choice == null ? finish(decideStatic(view, bot.id), 'static') : finish(choice, 'claude')))
     .catch((err) => {
@@ -310,4 +357,4 @@ function drive(room) {
     });
 }
 
-module.exports = { KINDS, drive, claudeStatus, staticBet, staticPlay };
+module.exports = { KINDS, drive, claudeStatus, staticBet, staticPlay, teamView };

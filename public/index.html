@@ -143,9 +143,58 @@
             <button type="button" class="btn btn-sm" data-add-bot="claude" data-i18n>✨ Claude</button>
             <small id="bot-claude-off" class="muted bot-note hidden" data-i18n>Sem chave da API da Anthropic no servidor: os bots Claude jogam como Estático.</small>
           </div>
+          <!-- jogo em duplas: vidas em comum, parceiros frente a frente (só o líder liga) -->
+          <div class="lobby-settings match-opt team-opt">
+            <div class="settings-text">
+              <span class="settings-label" data-i18n>Jogo em duplas</span>
+              <small class="muted" id="opt-teams-help"></small>
+            </div>
+            <div class="segmented" id="opt-teams" role="radiogroup" aria-label="Jogo em duplas" data-i18n-attr="aria-label">
+              <button type="button" data-value="off" data-i18n>Cada um por si</button>
+              <button type="button" data-value="pairs" data-i18n>Duplas</button>
+            </div>
+          </div>
+          <div id="team-box" class="team-box hidden">
+            <div class="team-box-head">
+              <span class="settings-label" data-i18n>As duplas</span>
+              <button id="btn-shuffle-teams" class="btn btn-sm team-shuffle hidden" type="button" data-silent="1" data-i18n>🔀 Sortear duplas</button>
+            </div>
+            <div id="team-cards" class="team-cards"></div>
+            <div class="lobby-settings match-opt team-wide">
+              <div class="settings-text">
+                <span class="settings-label" data-i18n>Quando acaba</span>
+                <small class="muted" id="opt-team-end-help"></small>
+              </div>
+              <div class="segmented" id="opt-team-end" role="radiogroup" aria-label="Quando acaba" data-i18n-attr="aria-label">
+                <button type="button" data-value="first" data-i18n>Primeira dupla zerada</button>
+                <button type="button" data-value="last" data-i18n>Última dupla de pé</button>
+              </div>
+            </div>
+            <div class="lobby-settings match-opt team-wide">
+              <div class="settings-text">
+                <span class="settings-label" data-i18n>Conversa na mesa</span>
+                <small class="muted" id="opt-team-talk-help"></small>
+              </div>
+              <div class="segmented" id="opt-team-talk" role="radiogroup" aria-label="Conversa na mesa" data-i18n-attr="aria-label">
+                <button type="button" data-value="open" data-i18n>Mesa aberta</button>
+                <button type="button" data-value="any" data-i18n>Vale tudo</button>
+                <button type="button" data-value="quiet" data-i18n>Cara de paisagem</button>
+              </div>
+            </div>
+            <div class="lobby-settings match-opt">
+              <div class="settings-text">
+                <span class="settings-label" data-i18n>Ver a mão do bot parceiro</span>
+                <small class="muted" id="opt-bot-hand-help"></small>
+              </div>
+              <div class="segmented" id="opt-bot-hand" role="radiogroup" aria-label="Ver a mão do bot parceiro" data-i18n-attr="aria-label">
+                <button type="button" data-value="true" data-i18n>Sim</button>
+                <button type="button" data-value="false" data-i18n>Não</button>
+              </div>
+            </div>
+          </div>
           <div class="lobby-settings">
             <div class="settings-text">
-              <span class="settings-label" data-i18n>Vidas por jogador</span>
+              <span class="settings-label" id="lives-label" data-i18n>Vidas por jogador</span>
               <small class="muted" id="lives-help"></small>
             </div>
             <div class="lives-stepper" id="lives-stepper">
@@ -270,6 +319,8 @@
         <button id="btn-scoreboard" class="btn btn-sm hud-btn" type="button" data-silent="1" title="Mostrar ou esconder o placar" data-i18n data-i18n-attr="title">Placar</button>
       </div>
       <div class="hud-center" id="hud-msg"></div>
+      <!-- jogo em duplas: um chip por dupla (vidas, aposta somada, quanto falta) -->
+      <div id="team-bar" class="team-bar hidden"></div>
     </div>
     <!-- assistindo de fora: entrou na sala com a partida em andamento -->
     <div id="spectator-bar" class="spectator-bar hidden" role="status"><span aria-hidden="true">👁</span> <span data-i18n>Assistindo · você entra na próxima partida</span></div>
@@ -342,7 +393,7 @@
     <button id="btn-fullscreen" class="btn-icon" type="button" title="Tela cheia" data-silent="1" data-i18n-attr="title">⛶</button>
     <button id="btn-quit" class="btn-icon quit-btn" type="button" title="Sair da sala" data-i18n-attr="title"><span aria-hidden="true">🚪</span><span class="quit-label" data-i18n>Sair da sala</span></button>
   </div>
-  <!-- sair da sala no meio da partida: confirma antes (quem sai é eliminado) -->
+  <!-- sair da sala no meio da partida: confirma antes (quem sai é eliminado; em duplas, vira piloto automático) -->
   <!-- tutorial: o texto em PT ou EN aparece conforme o idioma (atributo lang do <html>) -->
   <dialog id="tutorial-dialog" class="tutorial-dialog" aria-labelledby="tutorial-title">
     <form method="dialog" class="tut-close-form">
@@ -389,6 +440,7 @@
     <form method="dialog">
       <h3 id="quit-title" data-i18n>Tem certeza que quer sair da sala?</h3>
       <p class="muted quit-player" data-i18n>Você é eliminado e a partida continua sem você.</p>
+      <p class="muted quit-team" data-i18n>Seu lugar fica no piloto automático até você voltar: é só entrar de novo nesta sala. A dupla não perde nada por isso.</p>
       <p class="muted quit-spectator" data-i18n>Você para de assistir e volta para a lista de salas.</p>
       <div class="quit-actions">
         <button class="btn btn-ghost" value="cancel" type="submit" data-i18n>Cancelar</button>

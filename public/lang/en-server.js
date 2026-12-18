@@ -47,6 +47,7 @@
   'Não há partida em andamento.': 'No game in progress.',
   'Só quem está na partida pode jogar por um jogador ausente.': 'Only players in the game can play for an absent player.',
   'Nenhum jogador está na vez agora.': "It's nobody's turn right now.",
+  'No jogo em duplas, o piloto automático joga por quem caiu.': 'In team games, autopilot plays for anyone who drops out.',
 
   // ---------- partida (server/game.js) ----------
   'Você não está na rodada.': "You're not in this round.",
@@ -102,4 +103,19 @@
   'Calma: espere um segundo antes de tentar de novo.': 'Easy there: wait a second before trying again.',
   'Bot não pode ser líder.': 'A bot can\'t be the host.',
   'Você já é o líder.': 'You are already the host.',
+
+  // ---------- jogo em duplas (server/teams.js, server/room.js, server/game.js) ----------
+  // nomes das duplas
+  'Grampeadores': 'Staplers',
+  'Post-its': 'Post-its',
+  'Crachás': 'Lanyards',
+  'Canecas': 'Mugs',
+  'Jogo em duplas precisa de um número par de jogadores (4, 6 ou 8). Adicione um bot.': 'Team game needs an even number of players (4, 6 or 8). Add a bot.',
+  'Só o líder pode sortear as duplas.': 'Only the host can shuffle the teams.',
+  'O jogo em duplas está desligado.': 'Team game is off.',
+  'Opção de jogo em duplas inválida.': 'Invalid team game setting.',
+  'Opção de fim do jogo em duplas inválida.': 'Invalid team match end setting.',
+  'Opção de conversa na mesa inválida.': 'Invalid table talk setting.',
+  'Opção de ver a mão do bot parceiro inválida.': 'Invalid bot partner hand setting.',
+  'Sem palpite no jogo em duplas.': 'No side bet in team games.',
 });

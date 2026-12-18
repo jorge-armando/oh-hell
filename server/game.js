@@ -4,6 +4,7 @@ const { createDeck, shuffle, nextRank, strength, resolveTrick } = require('./car
 const SKINS = require('../public/skins.js');
 const poker = require('./poker');
 const { tx } = require('../public/i18n.js');
+const { teamStyle, interleave } = require('./teams');
 
 const TRICK_REVEAL = 1000; // tempo com todas as cartas na mesa antes de anunciar quem levou
 const TRICK_PAUSE = 2800; // tempo mostrando a vaza resolvida
@@ -21,11 +22,17 @@ const modView = (m) => ({ id: m.id, name: tx(m.name), icon: m.icon, byName: m.by
 
 class Game {
   /**
-   * @param {{id:string,name:string,connected:boolean,skin:string}[]} players ordem de assento
-   * @param {{lives:number,maxHand:number,minHand?:number,order?:string,atEnd?:string,blind?:boolean,blindAt?:number,turnLimit?:boolean,turnSeconds?:number,env?:string}} options
+   * @param {{id:string,name:string,connected:boolean,skin:string,team?:number|null,bot?:boolean}[]} players ordem de assento
+   *   (no jogo em duplas já vem intercalada: o parceiro do lado oposto)
+   * @param {{lives:number,maxHand:number,minHand?:number,order?:string,atEnd?:string,blind?:boolean,blindAt?:number,turnLimit?:boolean,turnSeconds?:number,env?:string,teams?:string,teamEnd?:string,teamTalk?:string,botPartnerHand?:boolean}} options
    * @param {{onChange:Function,onEvent:Function,onEnd:Function}} hooks
    */
   constructor(players, options, hooks) {
+    // jogo em duplas (server/teams.js): cada dupla divide um monte de vidas (options.lives é o monte)
+    this.teamMode = options.teams === 'pairs';
+    this.teamEnd = options.teamEnd === 'last' ? 'last' : 'first'; // primeira dupla zerada | última dupla de pé
+    this.botPartnerHand = options.botPartnerHand !== false; // vê a mão do parceiro bot (fora da rodada cega)
+    this.teamTalk = ['open', 'any', 'quiet'].includes(options.teamTalk) ? options.teamTalk : 'open'; // só aparece na mesa
     this.players = players.map((p) => ({
       id: p.id,
       name: p.name,
@@ -34,6 +41,9 @@ class Game {
       connected: p.connected !== false,
       skin: p.skin || 'classic',
       eliminatedRound: null,
+      team: this.teamMode && Number.isInteger(p.team) ? p.team : null,
+      bot: !!p.bot,
+      autopilot: false, // jogo em duplas: caiu (ou saiu) e o lugar está sendo jogado pelo bot
       // poderes do baralho: um pessoal e um global, mas so UM pode ser usado na partida
       powers: SKINS.powersOf(p.skin),
       powerUsed: null, // null | 'personal' | 'global'
@@ -54,9 +64,33 @@ class Game {
       sideBet: null, // { targetId, round }
       bonusLifeNext: false, // acertou: +1 vida no início da próxima rodada
       // estatísticas da partida (aparecem no fim)
-      stats: { rounds: 0, hits: 0, tricks: 0, manilhas: 0, kills: 0, livesLost: 0, livesGained: 0, powers: 0, guess: null, timeouts: 0 },
+      // covers: vezes que fez vaza a mais e cobriu o parceiro; jinxes: vezes que anulou carta com o parceiro
+      stats: { rounds: 0, hits: 0, tricks: 0, manilhas: 0, kills: 0, livesLost: 0, livesGained: 0, powers: 0, guess: null, timeouts: 0, covers: 0, jinxes: 0 },
     }));
     this.startLives = options.lives;
+    // duplas: monte de vidas de cada uma (as vidas de cada membro sempre espelham o monte)
+    this.teams = [];
+    if (this.teamMode) {
+      // quem veio sem dupla (não deveria acontecer) fica numa dupla só dele
+      let free = Math.max(-1, ...this.players.map((p) => (p.team == null ? -1 : p.team))) + 1;
+      for (const p of this.players) if (p.team == null) p.team = free++;
+      const ids = [...new Set(this.players.map((p) => p.team))].sort((a, b) => a - b);
+      this.teams = ids.map((id) => {
+        const style = teamStyle(id);
+        return {
+          id,
+          name: style.name, // em PT; vai como tx(name)
+          color: style.color,
+          shape: style.shape,
+          memberIds: this.players.filter((p) => p.team === id).map((p) => p.id),
+          lives: options.lives,
+          startLives: options.lives,
+          // exact: rodadas em que a dupla cravou; melds: rodadas em que os dois cravaram a própria aposta
+          stats: { exact: 0, covers: 0, jinxes: 0, melds: 0 },
+        };
+      });
+    }
+    this.teamSummary = null; // resumo da rodada por dupla (endRoundTeams)
     this.maxHand = options.maxHand;
     // sequência das rodadas (ver nextRoundOrEnd)
     this.minHand = Number.isInteger(options.minHand) && options.minHand >= 1 ? options.minHand : 1;
@@ -127,6 +161,39 @@ class Game {
 
   idx(id) {
     return this.players.findIndex((p) => p.id === id);
+  }
+
+  // ---------- duplas ----------
+  teamOf(id) {
+    const p = this.byId(id);
+    if (!this.teamMode || !p || p.team == null) return null;
+    return this.teams.find((t) => t.id === p.team) || null;
+  }
+
+  sameTeam(a, b) {
+    if (!this.teamMode) return false;
+    const pa = this.byId(a);
+    const pb = this.byId(b);
+    return !!pa && !!pb && pa.team != null && pa.team === pb.team;
+  }
+
+  teamMembers(t) {
+    return t.memberIds.map((id) => this.byId(id)).filter(Boolean);
+  }
+
+  // duplas com alguém ainda na partida
+  get liveTeams() {
+    return this.teams.filter((t) => this.teamMembers(t).some((p) => p.alive));
+  }
+
+  // Piloto automático (só no jogo em duplas): quem caiu ou saiu continua na mesa, jogado pelo bot
+  // estático (server/ai.js), até voltar.
+  setAutopilot(id, on) {
+    const p = this.byId(id);
+    if (!this.teamMode || !p || p.autopilot === !!on) return;
+    p.autopilot = !!on;
+    this.emitEvent({ kind: 'autopilot', playerId: id, name: p.name, on: !!on });
+    this.changed();
   }
 
   // força de uma carta jogada (ou da mão) com as regras da rodada (O Louco inverte as comuns)
@@ -248,6 +315,7 @@ class Game {
     this.trickNumber = 1;
     this.lastTrick = null;
     this.roundSummary = null;
+    this.teamSummary = null;
     this.roundSideBets = [];
     this.firstTrickDone = false;
 
@@ -278,11 +346,13 @@ class Game {
   // Feito na fase de apostas, uma vez por partida, num adversário vivo. Acertou se ele for o
   // ÚNICO a perder vida na rodada: quem palpitou ganha 1 vida no início da próxima rodada.
   // Errou: nada muda (o palpite da partida já foi gasto).
+  // No jogo em duplas não tem palpite.
   canSideBet(p) {
-    return !!p && p.alive && !p.sideBetUsed && !this.finished && this.phase === 'betting';
+    return !this.teamMode && !!p && p.alive && !p.sideBetUsed && !this.finished && this.phase === 'betting';
   }
 
   placeSideBet(id, targetId) {
+    if (this.teamMode) return 'Sem palpite no jogo em duplas.';
     const p = this.byId(id);
     if (!p || !p.alive) return 'Você não está na rodada.';
     if (p.sideBetUsed) return 'Você já fez seu palpite nesta partida.';
@@ -361,7 +431,11 @@ class Game {
 
   shuffleSeats() {
     const dealerId = this.players[this.dealerIndex].id;
-    shuffle(this.players);
+    if (this.teamMode) {
+      // jogo em duplas: vizinhos novos, mas o parceiro continua do lado oposto
+      const seats = interleave(this.teams.map((t) => this.teamMembers(t)));
+      this.players.splice(0, this.players.length, ...seats);
+    } else shuffle(this.players);
     this.dealerIndex = this.idx(dealerId);
   }
 
@@ -401,19 +475,26 @@ class Game {
   }
 
   // offDeadline: até quando quem caiu pode voltar antes de ser eliminado (server/room.js)
+  // (jogo em duplas: antes de o lugar ir para o piloto automático)
   setConnected(id, connected, offDeadline = null) {
     const p = this.byId(id);
     if (!p) return;
     p.connected = connected;
     p.offDeadline = connected ? null : offDeadline;
+    if (connected && p.autopilot) this.setAutopilot(id, false); // voltou: assume o lugar de novo
   }
 
   // Jogador que caiu e não voltou a tempo (server/room.js): sai da partida como eliminado. A rodada
   // continua sem ele: sai da ordem de apostas, a carta dele sai da vaza em andamento e, se era a vez
   // dele, ela passa adiante.
+  // Jogo em duplas: ninguém sai sozinho (as vidas são da dupla); o lugar vai para o piloto automático.
   forfeit(id) {
     const p = this.byId(id);
     if (!p || !p.alive || this.finished) return false;
+    if (this.teamMode) {
+      if (!p.autopilot) this.setAutopilot(id, true);
+      return true;
+    }
     p.alive = false;
     p.lives = 0;
     p.eliminatedRound = this.roundNumber;
@@ -584,10 +665,16 @@ class Game {
     if (winnerId) this.won[winnerId] += 1;
     const clash = winnerId ? this.manilhaClash(winnerId) : null;
     if (winnerId) this.byId(winnerId).stats.tricks += 1;
-    if (clash) this.byId(winnerId).stats.kills += clash.victims.length;
+    // jogo em duplas: a manilha do próprio parceiro não conta como abatida
+    if (clash) this.byId(winnerId).stats.kills += clash.victims.filter((v) => !this.sameTeam(v.playerId, winnerId)).length;
     for (const t of this.trick) if (t.card && this.manilha != null && t.card.rank === this.manilha) this.byId(t.playerId).stats.manilhas += 1;
-    // tieWinId: a Grande Onda desempatou a vaza a favor dele
-    this.lastTrick = { number: this.trickNumber, plays: this.trick.slice(), winnerId, cancelledIds, clash, tieWinId: tieWinId || null };
+    const jinx = this.teamMode ? this.findJinx(cancelledIds) : null;
+    if (jinx) {
+      for (const t of this.teams) if (jinx.teamIds.includes(t.id)) t.stats.jinxes += 1;
+      for (const id of jinx.ids) this.byId(id).stats.jinxes += 1;
+    }
+    // tieWinId: a Grande Onda desempatou a vaza a favor dele; jinx: parceiros que se anularam
+    this.lastTrick = { number: this.trickNumber, plays: this.trick.slice(), winnerId, cancelledIds, clash, tieWinId: tieWinId || null, jinx };
     this.phase = 'trickEnd';
     if (this.trickNumber === 1) this.firstTrickDone = true;
     this.emitEvent({
@@ -597,10 +684,42 @@ class Game {
       cancelledIds,
       clash,
       tieWinId: tieWinId || null,
+      jinx,
     });
     if (winnerId) this.restorePowerIfRanOver(winnerId);
     this.changed();
     this.schedule(() => this.afterTrick(winnerId, cancelledIds), clash ? CLASH_PAUSE : TRICK_PAUSE);
+  }
+
+  // JINX (jogo em duplas): parceiros jogaram cartas de mesma força no topo e se anularam. Agrupa as
+  // cartas anuladas por força; um grupo com 2 ou mais da mesma dupla é JINX. Só festa, nunca culpa.
+  // Devolve { teamIds, ids } ou null.
+  findJinx(cancelledIds) {
+    if (!cancelledIds.length) return null;
+    const groups = new Map(); // força -> quem foi anulado com ela
+    for (const t of this.trick) {
+      if (!cancelledIds.includes(t.playerId)) continue;
+      const s = this.str(t.card);
+      if (!groups.has(s)) groups.set(s, []);
+      groups.get(s).push(t.playerId);
+    }
+    const teamIds = new Set();
+    const ids = new Set();
+    for (const g of groups.values()) {
+      const byTeam = new Map();
+      for (const id of g) {
+        const p = this.byId(id);
+        if (!p || p.team == null) continue;
+        if (!byTeam.has(p.team)) byTeam.set(p.team, []);
+        byTeam.get(p.team).push(id);
+      }
+      for (const [team, members] of byTeam) {
+        if (members.length < 2) continue;
+        teamIds.add(team);
+        for (const id of members) ids.add(id);
+      }
+    }
+    return ids.size ? { teamIds: [...teamIds], ids: [...ids] } : null;
   }
 
   // Manilha matou manilha: quem levou a vaza jogou manilha e passou por cima da manilha de
@@ -624,13 +743,14 @@ class Game {
 
   // Atropelou a manilha de alguém (venceu a vaza por cima da manilha de outro jogador):
   // quem já tinha gastado o poder pode usar de novo (qualquer um dos dois).
+  // Jogo em duplas: passar por cima da manilha do próprio parceiro não conta.
   restorePowerIfRanOver(winnerId) {
     const p = this.byId(winnerId);
     if (!p || !p.powerUsed) return;
     const isManilha = (t) => this.manilha != null && t.card.rank === this.manilha;
     const win = this.trick.find((t) => t.playerId === winnerId);
     const winS = this.str(win.card);
-    const victim = this.trick.find((t) => t.playerId !== winnerId && isManilha(t) && this.str(t.card) < winS);
+    const victim = this.trick.find((t) => t.playerId !== winnerId && !this.sameTeam(t.playerId, winnerId) && isManilha(t) && this.str(t.card) < winS);
     if (!victim) return;
     p.powerUsed = null;
     this.emitEvent({ kind: 'powerRestored', playerId: p.id, name: p.name, victimId: victim.playerId, victimName: this.byId(victim.playerId).name });
@@ -660,6 +780,7 @@ class Game {
   }
 
   endRound() {
+    if (this.teamMode) return this.endRoundTeams();
     const summary = [];
     const alive = this.alive;
     for (const p of alive) {
@@ -688,18 +809,117 @@ class Game {
       }
     }
     this.roundSummary = summary;
+    this.teamSummary = null;
     this.roundSideBets = this.resolveSideBets(summary);
     this.phase = 'roundEnd';
     this.clearTurn();
-    this.emitEvent({ kind: 'roundEnd', roundNumber: this.roundNumber, summary, sideBets: this.roundSideBets });
+    this.emitEvent({ kind: 'roundEnd', roundNumber: this.roundNumber, summary, sideBets: this.roundSideBets, teams: null });
     this.changed();
     this.schedule(() => this.nextRoundOrEnd(), ROUND_PAUSE);
   }
 
+  // Fim de rodada no jogo em duplas: cada dupla perde |Σ apostas − Σ vazas| dos seus membros (a vaza
+  // a mais de um cobre a que faltou ao outro). Poderes valem para a dupla toda, uma vez só:
+  // Fúria Berserker → Alta Aposta errada (×2) → Ragnarök (×2); depois os ganhos (Alta Aposta, Lua Cheia).
+  endRoundTeams() {
+    const round = this.roundNumber;
+    const sum = (list, f) => list.reduce((acc, p) => acc + f(p), 0);
+    const results = new Map(); // dupla -> { lost, gained }
+    const teamSummary = [];
+    for (const t of this.teams) {
+      const members = this.teamMembers(t).filter((p) => p.alive);
+      if (!members.length) continue; // dupla que já saiu (última dupla de pé)
+      const bet = sum(members, (p) => this.bets[p.id] || 0);
+      const won = sum(members, (p) => this.won[p.id] || 0);
+      const hit = bet === won;
+      const highStakes = members.some((p) => p.highStakesRound === round);
+      // Fúria Berserker (de qualquer um da dupla): vaza a mais não custa vida
+      let lost = members.some((p) => p.berserkRound === round) ? Math.max(0, bet - won) : Math.abs(bet - won);
+      if (highStakes && !hit) lost *= 2; // Alta Aposta errada: dobra uma vez só por dupla
+      if (this.roundFlags.doubleLoss) lost *= 2; // Ragnarök
+      t.lives -= lost;
+      let gained = 0;
+      if (hit && highStakes) gained += 1; // Alta Aposta: sem limite
+      if (hit && this.roundFlags.fullMoon && t.lives + gained < t.startLives) gained += 1; // Lua Cheia
+      t.lives += gained;
+      for (const p of this.teamMembers(t)) p.lives = t.lives;
+
+      // cobriu: a dupla cravou, mas alguém errou a própria aposta (quem fez a mais cobriu quem fez a menos)
+      const over = members.filter((p) => this.won[p.id] > this.bets[p.id]);
+      const under = members.filter((p) => this.won[p.id] < this.bets[p.id]);
+      const covers = [];
+      if (hit && under.length) {
+        for (const a of over) {
+          a.stats.covers += 1;
+          t.stats.covers += 1;
+          for (const b of under) covers.push({ byId: a.id, byName: a.name, forId: b.id, forName: b.name });
+        }
+      }
+      // sintonia: cada um cravou a própria aposta
+      const meld = members.every((p) => this.won[p.id] === this.bets[p.id]);
+      if (hit) t.stats.exact += 1;
+      if (meld) t.stats.melds += 1;
+      for (const p of members) {
+        p.stats.rounds += 1;
+        if (this.bets[p.id] === this.won[p.id]) p.stats.hits += 1;
+        p.stats.livesLost += lost;
+        p.stats.livesGained += gained;
+      }
+      results.set(t.id, { lost, gained });
+      teamSummary.push({
+        teamId: t.id,
+        name: tx(t.name),
+        color: t.color,
+        shape: t.shape,
+        bet,
+        won,
+        lost,
+        gained,
+        lives: t.lives,
+        hit,
+        meld,
+        broke: t.lives <= 0,
+        covers,
+      });
+    }
+
+    // uma linha por jogador, no formato de sempre (perdas, ganhos e vidas são os da dupla)
+    // "última dupla de pé": a dupla zerada sai junta; "primeira dupla zerada": a partida acaba
+    const knockOut = this.teamEnd === 'last';
+    const summary = [];
+    for (const p of this.alive) {
+      const r = results.get(p.team) || { lost: 0, gained: 0 };
+      summary.push({ id: p.id, name: p.name, bet: this.bets[p.id], won: this.won[p.id], lost: r.lost, gained: r.gained, lives: p.lives, eliminated: knockOut && p.lives <= 0, teamId: p.team });
+    }
+    if (knockOut) {
+      for (const p of this.alive) {
+        if (p.lives > 0) continue;
+        p.alive = false;
+        p.eliminatedRound = round;
+      }
+    }
+    this.roundSummary = summary;
+    this.teamSummary = teamSummary;
+    this.roundSideBets = []; // sem palpite no jogo em duplas
+    this.phase = 'roundEnd';
+    this.clearTurn();
+    this.emitEvent({ kind: 'roundEnd', roundNumber: round, summary, sideBets: this.roundSideBets, teams: teamSummary });
+    this.changed();
+    this.schedule(() => this.nextRoundOrEnd(), ROUND_PAUSE);
+  }
+
+  // A partida acabou? Cada um por si: sobrou um (ou ninguém). Duplas: "primeira dupla zerada" acaba
+  // assim que alguma dupla zera; "última dupla de pé", quando sobra uma dupla (ou nenhuma).
+  gameOver() {
+    if (!this.teamMode) return this.alive.length <= 1;
+    const live = this.liveTeams;
+    if (this.teamEnd === 'first') return live.length <= 1 || this.teams.some((t) => t.lives <= 0);
+    return live.length <= 1;
+  }
+
   nextRoundOrEnd() {
     if (this.phase !== 'roundEnd') return;
-    const alive = this.alive;
-    if (alive.length <= 1) return this.endGame(alive);
+    if (this.gameOver()) return this.endGame(this.alive);
 
     const max = this.computeMaxHand();
     // um passo na direção atual; ao passar do limite: fica nele, recomeça do outro lado ou vira
@@ -721,6 +941,7 @@ class Game {
   endGame(alive) {
     this.phase = 'gameEnd';
     this.clearTurn();
+    if (this.teamMode) return this.endGameTeams();
 
     let winner = null;
     if (alive.length === 1) {
@@ -750,6 +971,59 @@ class Game {
     };
     this.finished = true;
     this.emitEvent({ kind: 'gameEnd', winnerId: this.result.winnerId, winnerName: this.result.winnerName });
+    this.changed();
+    this.schedule(() => this.hooks.onEnd(this.result), GAME_END_PAUSE);
+  }
+
+  // Fim do jogo em duplas: vence a dupla com mais vidas (empate: vitória dividida, "Fusão!").
+  // Com "última dupla de pé", quem ficou mais tempo na mesa vem antes (a dupla que caiu antes nunca
+  // passa na frente de quem zerou depois, mesmo com menos negativo).
+  endGameTeams() {
+    const outRound = (t) => {
+      const members = this.teamMembers(t);
+      return members.some((p) => p.alive) ? this.roundNumber + 1 : Math.max(0, ...members.map((p) => p.eliminatedRound || 0));
+    };
+    const cmp = (a, b) => outRound(b) - outRound(a) || b.lives - a.lives;
+    const sorted = this.teams.slice().sort(cmp);
+    const winners = sorted.filter((t) => cmp(t, sorted[0]) === 0);
+    const names = (t) =>
+      this.teamMembers(t)
+        .map((p) => p.name)
+        .join(' & ');
+    const winnerName =
+      winners.length === 1
+        ? tx('{team}: {names}', { team: tx(winners[0].name), names: names(winners[0]) })
+        : tx(winners.map((t, i) => `{t${i}}`).join(' & '), Object.fromEntries(winners.map((t, i) => [`t${i}`, tx(t.name)])));
+    const winnerIds = winners.flatMap((t) => t.memberIds);
+
+    // quem é da mesma dupla divide a posição (1, 1, 3, 3...); duplas empatadas também
+    const ranking = [];
+    let position = 1;
+    sorted.forEach((t, i) => {
+      if (i > 0 && cmp(t, sorted[i - 1]) !== 0) position = ranking.length + 1;
+      for (const p of this.teamMembers(t)) {
+        ranking.push({ position, id: p.id, name: p.name, lives: p.lives, alive: p.alive, skin: p.skin, stats: { ...p.stats }, team: t.id });
+      }
+    });
+
+    this.result = {
+      winnerId: winnerIds[0] || null,
+      winnerName,
+      winnerIds,
+      winnerTeamIds: winners.map((t) => t.id),
+      merger: winners.length > 1,
+      teams: sorted.map((t) => ({ id: t.id, name: tx(t.name), color: t.color, shape: t.shape, lives: t.lives, memberIds: t.memberIds.slice(), stats: { ...t.stats } })),
+      ranking,
+    };
+    this.finished = true;
+    this.emitEvent({
+      kind: 'gameEnd',
+      winnerId: this.result.winnerId,
+      winnerName: this.result.winnerName,
+      winnerIds: this.result.winnerIds,
+      winnerTeamIds: this.result.winnerTeamIds,
+      merger: this.result.merger,
+    });
     this.changed();
     this.schedule(() => this.hooks.onEnd(this.result), GAME_END_PAUSE);
   }
@@ -959,6 +1233,9 @@ class Game {
     const inPlay = ['playing', 'trickWait', 'trickEnd'].includes(this.phase);
     return {
       phase: this.phase,
+      teamMode: this.teamMode,
+      teamTalk: this.teamTalk,
+      teams: this.teamsView(viewerId, secretBets),
       roundNumber: this.roundNumber,
       cardsCount: this.cardsCount,
       trickNumber: this.trickNumber,
@@ -984,9 +1261,15 @@ class Game {
         // Na rodada virada para baixo cada um vê as mãos dos outros (e não a própria); com o
         // Layer 13 (cega para todos) as dos outros também ficam escondidas.
         // Alinhamento abre todas as mãos (inclusive a própria); Olho de Hórus abre a do alvo.
+        // Jogo em duplas: na rodada virada para baixo (Rodada da Confiança) a do parceiro também fica
+        // escondida; parceiro bot mostra a mão (opção botPartnerHand), menos em rodada cega.
+        const partner = this.teamMode && !!viewerId && p.id !== viewerId && this.sameTeam(p.id, viewerId);
         const reveal =
           !!this.roundFlags.openHands ||
-          (!spectator && (p.id === viewerId ? !blind || p.peekOwn : this.blindRound || p.id === horusTarget));
+          (!spectator &&
+            (p.id === viewerId
+              ? !blind || p.peekOwn
+              : (this.blindRound && !partner) || p.id === horusTarget || (partner && this.botPartnerHand && p.bot && !blind)));
         const hasBet = this.bets[p.id] !== undefined;
         return {
           id: p.id,
@@ -994,9 +1277,12 @@ class Game {
           lives: p.lives,
           alive: p.alive,
           connected: p.connected,
-          // quanto falta (ms) para quem caiu voltar antes de ser eliminado
-          offLeftMs: !p.connected && p.alive && p.offDeadline ? Math.max(0, p.offDeadline - Date.now()) : null,
+          // quanto falta (ms) para quem caiu voltar antes de ser eliminado (duplas: antes do piloto automático)
+          offLeftMs: !p.connected && p.alive && p.offDeadline && !p.autopilot ? Math.max(0, p.offDeadline - Date.now()) : null,
           skin: p.skin,
+          team: p.team,
+          bot: p.bot,
+          autopilot: p.autopilot,
           eliminatedRound: p.eliminatedRound,
           bet: secretBets && p.id !== viewerId ? null : this.bets[p.id] ?? null,
           hasBet,
@@ -1033,11 +1319,57 @@ class Game {
           : this.trick,
       lastTrick: this.lastTrick,
       roundSummary: this.roundSummary,
+      teamSummary: this.phase === 'roundEnd' ? this.teamSummary : null,
       roundSideBets: this.phase === 'roundEnd' ? this.roundSideBets : [],
       sideBet: this.sideBetView(viewerId),
-      options: { maxHand: this.maxHand, minHand: this.minHand, order: this.order, atEnd: this.atEnd, blind: this.blindOn, blindAt: this.blindAt, turnLimit: this.turnLimit, turnSeconds: this.turnMs / 1000, env: this.env },
+      options: {
+        maxHand: this.maxHand,
+        minHand: this.minHand,
+        order: this.order,
+        atEnd: this.atEnd,
+        blind: this.blindOn,
+        blindAt: this.blindAt,
+        turnLimit: this.turnLimit,
+        turnSeconds: this.turnMs / 1000,
+        env: this.env,
+        teams: this.teamMode ? 'pairs' : 'off',
+        teamEnd: this.teamEnd,
+        teamTalk: this.teamTalk,
+        botPartnerHand: this.botPartnerHand,
+      },
       result: this.result,
     };
+  }
+
+  // Barra das duplas como quem está vendo enxerga: soma das apostas que ele pode ver (Baile de
+  // Máscaras esconde as dos outros, até a do parceiro), vazas feitas e quanto falta.
+  teamsView(viewerId, secretBets) {
+    if (!this.teamMode) return null;
+    return this.teams.map((t) => {
+      const members = this.teamMembers(t);
+      // quem recebeu cartas nesta rodada (inclusive a dupla que acabou de zerar, no fim da rodada)
+      const dealt = members.filter((p) => this.won[p.id] !== undefined);
+      const withBet = dealt.filter((p) => this.bets[p.id] !== undefined);
+      const shown = withBet.filter((p) => !secretBets || p.id === viewerId);
+      const betsKnown = dealt.length > 0 && shown.length === dealt.length;
+      const bet = shown.length ? shown.reduce((acc, p) => acc + this.bets[p.id], 0) : null;
+      const won = dealt.reduce((acc, p) => acc + this.won[p.id], 0);
+      return {
+        id: t.id,
+        name: tx(t.name),
+        color: t.color,
+        shape: t.shape,
+        memberIds: t.memberIds.slice(),
+        lives: t.lives,
+        startLives: t.startLives,
+        alive: members.some((p) => p.alive),
+        bet,
+        betsIn: withBet.length,
+        betsKnown,
+        won,
+        need: betsKnown ? bet - won : null,
+      };
+    });
   }
 
   // palpite de quem está vendo (o alvo dos outros é segredo até o fim da rodada)

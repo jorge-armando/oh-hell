@@ -43,6 +43,8 @@
     joining: false,
     token: sessionStorage.getItem('oh_token'),
     roomId: sessionStorage.getItem('oh_room'), // sala do token acima (para voltar ao recarregar)
+    seat: loadSeat(), // duplas: lugar deixado no piloto automático ao sair ({ roomId, token }; ver saveSeat)
+    seatJoin: null, // sala em que a entrada pela lista mandou o token do lugar guardado
     name: sessionStorage.getItem('oh_name') || '',
     rooms: [], // salas abertas no servidor
     roomsView: 'choice', // tela 3: 'choice' | 'join' | 'create'
@@ -70,6 +72,7 @@
     wakePending: false,
     replaced: false, // o servidor fechou esta conexão porque o jogo foi aberto em outra aba
     playPending: false, // mandei uma carta e o servidor ainda não respondeu
+    names: new Map(), // id → nome dos jogadores já vistos (o histórico de avisos usa depois da partida)
   };
 
   // ---------- celular ----------
@@ -187,6 +190,44 @@
     return `<div class="lives" title="${t('{lives} de {total} vidas', { lives, total })}">${s}<span class="lives-num">${lives}</span></div>`;
   }
 
+  // ---------- jogo em duplas ----------
+  // Nome, cor e forma de cada dupla vêm do servidor (server/teams.js): o cliente nunca inventa estilos.
+  // A dupla de um jogador: na partida (g.teams) ou no lobby (r.teams)
+  function teamOf(teams, p) {
+    if (!Array.isArray(teams) || !p) return null;
+    return teams.find((tm) => p.team != null && tm.id === p.team) || teams.find((tm) => (tm.memberIds || []).includes(p.id)) || null;
+  }
+  // a cor da dupla só entra no CSS se for uma cor de verdade (#rgb / #rrggbb)
+  const teamColor = (tm) => (tm && /^#[0-9a-f]{3,8}$/i.test(String(tm.color || '')) ? tm.color : '#8a94a8');
+  function teamShape(tm, cls = '') {
+    if (!tm) return '';
+    return `<span class="team-shape${cls ? ' ' + cls : ''}" style="--tc:${teamColor(tm)}" title="${esc(tm.name)}">${esc(tm.shape || '●')}</span>`;
+  }
+  // a minha dupla na partida (assistindo de fora: nenhuma)
+  function myTeam(g) {
+    if (!g || !g.teamMode || S.spectating) return null;
+    return teamOf(g.teams, g.players.find((p) => p.id === S.myId));
+  }
+  function isPartner(g, p) {
+    const mt = myTeam(g);
+    return !!(mt && p.id !== S.myId && teamOf(g.teams, p) === mt);
+  }
+  // nome de quem já passou pela sala (avisos antigos: a partida pode já ter acabado)
+  const nameOf = (id) => (id === S.myId ? t('você') : S.names.get(id) || '?');
+  function rememberNames(room) {
+    if (!room) return;
+    for (const p of room.players || []) S.names.set(p.id, p.name);
+    if (room.game) for (const p of room.game.players || []) S.names.set(p.id, p.name);
+  }
+  // quem se anulou no JINX (o evento traz só os ids)
+  const jinxNames = (j) => ((j && j.ids) || []).map(nameOf).join(' & ');
+  // conversa na mesa (regra de honra, mostrada num chip no topo)
+  const TALK = {
+    open: ['🗣️', 'Mesa aberta', 'Mesa aberta (sem dizer cartas): fale à vontade, só não diga quais cartas tem'],
+    any: ['🃏', 'Vale tudo', 'Vale tudo: pode dizer as cartas e até blefar'],
+    quiet: ['🤐', 'Cara de paisagem', 'Cara de paisagem: nada de falar da mão, só a barra da dupla fala'],
+  };
+
   // placar de aposta x vazas feitas
   function scorePill(p, g, compact) {
     if (!p.alive) return `<div class="score-pill out">${t('eliminado')}</div>`;
@@ -199,9 +240,12 @@
     }
     const state = p.won === p.bet ? 'hit' : p.won > p.bet ? 'over' : 'under';
     const pop = !compact && once(`bet-${g.roundNumber}-${p.id}`) ? ' pop' : '';
-    const title = p.won === p.bet ? t('Na meta') : p.won > p.bet ? t('Passou da aposta') : t('Ainda falta');
+    // em duplas só a soma da dupla conta: passar ou faltar sozinho não é erro (fica neutro; a barra
+    // da dupla no topo dá o veredito)
+    const neutral = !!g.teamMode && state !== 'hit';
+    const title = neutral ? t('Só a soma da dupla conta') : p.won === p.bet ? t('Na meta') : p.won > p.bet ? t('Passou da aposta') : t('Ainda falta');
     return (
-      `<div class="score-pill ${state}${pop}" title="${t('{title}: fez {won} de {bet} apostadas', { title, won: p.won, bet: p.bet })}">` +
+      `<div class="score-pill ${neutral ? 'team' : state}${pop}" title="${t('{title}: fez {won} de {bet} apostadas', { title, won: p.won, bet: p.bet })}">` +
       `<span class="sc-won">${p.won}</span><span class="sc-sep">/</span><span class="sc-bet">${p.bet}</span>` +
       '</div>'
     );
@@ -236,14 +280,14 @@
     b.classList.add('show');
   }
 
-  // confete no fim da partida
-  function confetti(container) {
+  // confete no fim da partida (em duplas, nas cores de quem venceu)
+  function confetti(container, palette) {
     const canvas = el('canvas', 'confetti');
     container.appendChild(canvas);
     const ctx = canvas.getContext('2d');
     canvas.width = container.clientWidth || 800;
     canvas.height = container.clientHeight || 600;
-    const colors = ['#f3b63b', '#ff5c6c', '#2fbf71', '#4f8cff', '#ffffff', '#ffd75a'];
+    const colors = palette && palette.length ? palette.concat('#ffffff', '#ffd75a') : ['#f3b63b', '#ff5c6c', '#2fbf71', '#4f8cff', '#ffffff', '#ffd75a'];
     const parts = Array.from({ length: 170 }, () => ({
       x: Math.random() * canvas.width,
       y: -20 - Math.random() * canvas.height * 0.6,
@@ -473,6 +517,9 @@
         S.name = msg.name;
         S.roomId = msg.roomId;
         S.pwRoom = null;
+        // de volta à sala (no lugar guardado ou, se a partida já acabou, como alguém novo)
+        S.seatJoin = null;
+        if (seatFor(msg.roomId)) dropSeat();
         sessionStorage.setItem('oh_token', msg.token);
         sessionStorage.setItem('oh_name', msg.name);
         sessionStorage.setItem('oh_room', msg.roomId);
@@ -489,7 +536,12 @@
         // ninguém digitou nada, então "senha incorreta" confundiria
         const auto = S.autoJoin;
         S.autoJoin = false;
-        if (auto && msg.reason === 'password') msg.message = t('Essa sala tem senha: digite-a para voltar.');
+        // voltando ao lugar guardado (duplas) sem digitar senha: o servidor não reconheceu o token
+        // (a partida acabou), então o lugar não existe mais e a entrada segue como a de qualquer um
+        const seatTry = S.seatJoin;
+        S.seatJoin = null;
+        if (seatTry && (!msg.roomId || msg.roomId === seatTry)) dropSeat();
+        if ((auto || seatTry) && msg.reason === 'password') msg.message = t('Essa sala tem senha: digite-a para voltar.');
         S.joining = false;
         S.joined = false;
         forgetRoom();
@@ -512,6 +564,9 @@
         break;
       }
       case 'left':
+        // duplas: quem sai no meio da partida deixa o lugar no piloto automático e pode voltar a
+        // ele (o token fica guardado à parte, para não entrar sozinho de novo ao recarregar)
+        if (msg.reason !== 'deleted' && ('keepSeat' in msg ? msg.keepSeat : inTeamGame())) saveSeat();
         S.joined = false;
         S.room = null;
         forgetRoom();
@@ -528,6 +583,7 @@
         S.stateAt = Date.now(); // referência para contagens que o servidor manda em ms
         S.room = msg.room;
         S.myId = msg.room.you;
+        rememberNames(msg.room);
         render();
         S.quietRender = false;
         break;
@@ -607,6 +663,13 @@
           }
           sfx(`clash_${window.Clash && window.Clash.themes.includes(c.skin) ? c.skin : 'classic'}`);
           buzz([60, 40, 120]);
+          // a animação tomou a tela: o JINX da dupla vira só um aviso
+          if (e.jinx) toast(t('🤞 JINX! {names} se anularam', { names: jinxNames(e.jinx) }), 'gold');
+        } else if (e.jinx) {
+          // duplas: parceiros jogaram cartas iguais e se anularam. Faixa alegre, nunca de culpa.
+          bigBanner(t('🤞 JINX!'), 'gold');
+          sfx(e.winnerId && e.winnerId === S.myId ? 'trickWin' : 'tie');
+          buzz([30, 40, 30]);
         } else if (!e.winnerId) {
           bigBanner(t('Vaza empatada!'), 'bad');
           sfx('tie');
@@ -620,6 +683,16 @@
         break;
       case 'roundEnd':
         sfx('roundEnd');
+        // duplas: a cobertura e a sintonia da minha dupla ganham um aviso (o resumo mostra o resto)
+        if (Array.isArray(e.teams)) {
+          const g = S.room && S.room.game;
+          const mt = g ? myTeam(g) : null;
+          const mine = mt && e.teams.find((tm) => tm.teamId === mt.id);
+          if (mine) {
+            for (const c of mine.covers || []) toast(t('🛟 {by} cobriu {who}!', { by: c.byId === S.myId ? t('Você') : c.byName, who: c.forId === S.myId ? t('você') : c.forName }), 'gold');
+            if (mine.meld) toast(t('🎺 Sintonia total: cada um cravou a própria aposta!'), 'gold');
+          }
+        }
         for (const sb of e.sideBets || []) {
           const who = sb.playerId === S.myId ? t('Você') : sb.name;
           const target = sb.targetId === S.myId ? t('você') : sb.targetName;
@@ -684,9 +757,24 @@
         break;
       }
       case 'gameEnd':
+        // duplas: winnerIds traz todos os vencedores (a dupla inteira; na Fusão, mais de uma dupla)
+        if (Array.isArray(e.winnerIds)) {
+          const iWon = e.winnerIds.includes(S.myId);
+          if (e.merger) toast(t('🤝 Fusão! {name} dividem a vitória!', { name: e.winnerName }), 'gold');
+          else toast(e.winnerName ? t('{name} venceu a partida!', { name: e.winnerName }) : t('A partida terminou empatada!'), 'gold');
+          if (e.winnerIds.length) playWinMp3(() => sfx(iWon ? 'win' : 'lose'));
+          else sfx('lose');
+          break;
+        }
         toast(e.winnerName ? t('{name} venceu a partida!', { name: e.winnerName }) : t('A partida terminou empatada!'), 'gold');
         if (e.winnerId) playWinMp3(() => sfx(e.winnerId === S.myId ? 'win' : 'lose'));
         else sfx('lose');
+        break;
+      case 'autopilot':
+        // duplas: quem cai (ou sai) vira piloto automático até voltar
+        if (e.on) toast(e.playerId === S.myId ? t('🤖 Você está no piloto automático') : t('🤖 {name} está no piloto automático', { name: e.name }));
+        else toast(e.playerId === S.myId ? t('👋 Você voltou: o piloto automático saiu') : t('👋 {name} voltou', { name: e.name }), 'good');
+        sfx(e.on ? 'leave' : 'join');
         break;
       case 'backToLobby':
         clearOverlay();
@@ -803,8 +891,10 @@
       case 'sideBet':
         return [[t('🎯 {name} fez um palpite secreto', { name: nm(e.playerId, e.name) })]];
       case 'trick': {
-        if (!e.winnerId) return [[t('Vaza empatada: ninguém levou'), 'bad']];
-        const out = [[t('{name} levou a vaza', { name: nm(e.winnerId, e.winnerName) }), me(e.winnerId) ? 'good' : '']];
+        // duplas: parceiros se anularam (alegre, sem culpa)
+        const jinx = e.jinx ? [[t('🤞 JINX! {names} se anularam', { names: jinxNames(e.jinx) }), 'gold']] : [];
+        if (!e.winnerId) return jinx.concat([[t('Vaza empatada: ninguém levou'), 'bad']]);
+        const out = jinx.concat([[t('{name} levou a vaza', { name: nm(e.winnerId, e.winnerName) }), me(e.winnerId) ? 'good' : '']]);
         if (e.clash && e.clash.victims) {
           const v = e.clash.victims.map((x) => (me(x.playerId) ? t('você') : x.name)).join(', ');
           out.push([t('💥 Manilha matou manilha: {who} passou por cima de {victims}', { who: nm(e.winnerId, e.winnerName), victims: v }), 'gold']);
@@ -813,6 +903,20 @@
       }
       case 'roundEnd': {
         const out = [];
+        // duplas: uma linha por dupla (quem errou sozinho não aparece; só a soma da dupla conta)
+        if (Array.isArray(e.teams)) {
+          for (const tm of e.teams) {
+            const { gain, loss } = lifeDelta(tm);
+            const v = { team: `${tm.shape || ''} ${tm.name}`.trim(), bet: tm.bet, won: tm.won, lives: plural(loss || gain, 'vida', 'vidas') };
+            if (loss) out.push([t('{team}: aposta {bet}, fez {won}, −{lives}', v), 'bad']);
+            else if (gain) out.push([t('{team} cravou e ganhou {lives}: aposta {bet}, fez {won}', v), 'good']);
+            else out.push([t('{team} cravou: aposta {bet}, fez {won}', v), 'good']);
+            for (const c of tm.covers || []) out.push([t('🛟 {by} cobriu {who}', { by: nm(c.byId, c.byName), who: me(c.forId) ? t('você') : c.forName }), 'gold']);
+            if (tm.meld) out.push([t('🎺 Sintonia total: {team} cravou cada aposta', v), 'gold']);
+            if (tm.broke) out.push([t('💀 {team} zerou as vidas', v), 'bad']);
+          }
+          return out;
+        }
         for (const s of e.summary || []) {
           const who = nm(s.id, s.name);
           const { gain, loss } = lifeDelta(s);
@@ -842,7 +946,14 @@
         return [[t('🔄 {who} atropelou {whose}: poder recuperado!', { who: nm(e.playerId, e.name), whose }), 'gold']];
       }
       case 'gameEnd':
+        // duplas: o nome do vencedor já é o da dupla (ou das duplas, na Fusão)
+        if (Array.isArray(e.winnerIds)) {
+          if (e.merger) return [[t('🤝 Fusão! {name} dividem a vitória!', { name: e.winnerName }), 'gold']];
+          return [[e.winnerName ? t('🏆 {name} venceu a partida!', { name: e.winnerName }) : t('A partida terminou empatada!'), 'gold']];
+        }
         return [[e.winnerName ? t('🏆 {name} venceu a partida!', { name: nm(e.winnerId, e.winnerName) }) : t('A partida terminou empatada!'), 'gold']];
+      case 'autopilot':
+        return [[e.on ? t('🤖 {name} está no piloto automático', { name: nm(e.playerId, e.name) }) : t('👋 {name} voltou', { name: nm(e.playerId, e.name) }), e.on ? 'bad' : 'good']];
       case 'backToLobby':
         return [[t('De volta ao lobby')]];
       case 'forfeit':
@@ -978,6 +1089,7 @@
       showScreen('game');
       renderGame(S.room.game);
       fitHud();
+      fitTeamTop();
     } else {
       S.spectating = false;
       S.handOrder = [];
@@ -1027,6 +1139,39 @@
     sessionStorage.removeItem('oh_room');
   }
 
+  // Jogo em duplas: quem sai pelo botão deixa o lugar no piloto automático até voltar. O token
+  // desse lugar fica guardado à parte (oh_seat), e não em oh_token/oh_room, que fariam a página
+  // entrar sozinha de novo ao recarregar. Entrar nessa sala pela lista manda o token e o servidor
+  // devolve o mesmo lugar (sem senha). Acabou a partida: o token não vale mais e a entrada é normal.
+  function inTeamGame() {
+    const g = S.room && S.room.game;
+    return !!(g && g.teamMode && !S.spectating && g.players.some((p) => p.id === S.myId));
+  }
+  function saveSeat() {
+    if (!S.token || !S.roomId) return;
+    S.seat = { roomId: S.roomId, token: S.token };
+    try {
+      sessionStorage.setItem('oh_seat', JSON.stringify(S.seat));
+    } catch {
+      /* sem storage: vale só até recarregar */
+    }
+  }
+  function seatFor(roomId) {
+    return S.seat && S.seat.roomId === roomId ? S.seat : null;
+  }
+  function dropSeat() {
+    S.seat = null;
+    sessionStorage.removeItem('oh_seat');
+  }
+  function loadSeat() {
+    try {
+      const s = JSON.parse(sessionStorage.getItem('oh_seat') || 'null');
+      return s && typeof s.roomId === 'string' && typeof s.token === 'string' ? s : null;
+    } catch {
+      return null;
+    }
+  }
+
   function roomsError(text) {
     $('#rooms-error').textContent = text || '';
   }
@@ -1057,12 +1202,13 @@
     // não redesenha enquanto alguém digita a senha (a lista chega de novo a cada mudança no servidor)
     const typing = document.activeElement && document.activeElement.matches('#room-list input');
     $('#room-empty').classList.toggle('hidden', S.rooms.length > 0);
-    const sig = JSON.stringify([S.rooms, S.pwRoom, S.delRoom]);
+    const sig = JSON.stringify([S.rooms, S.pwRoom, S.delRoom, S.seat && S.seat.roomId]);
     if (list.dataset.sig === sig || (typing && !force)) return;
     list.dataset.sig = sig;
     list.innerHTML = S.rooms
       .map((r) => {
-        const full = r.players >= r.maxPlayers;
+        // duplas: o meu lugar guardado nesta sala conta entre os jogadores; cheia ou não, dá para voltar a ele
+        const full = r.players >= r.maxPlayers && !seatFor(r.id);
         const status = full ? t('cheia') : r.phase === 'game' ? t('em partida') : t('no lobby');
         const pw =
           S.pwRoom === r.id
@@ -1097,7 +1243,10 @@
     if (S.joining) return;
     S.joining = true;
     renderRooms(true);
-    send({ type: 'join', roomId, password: password || undefined, name: S.name, skin: S.skin });
+    // duplas: o lugar deixado no piloto automático nesta sala volta para mim (o servidor reconhece o token)
+    const seat = seatFor(roomId);
+    S.seatJoin = seat ? roomId : null;
+    send({ type: 'join', roomId, password: password || undefined, name: S.name, skin: S.skin, token: seat ? seat.token : undefined });
   }
 
   // ---------- tela 4: lobby ----------
@@ -1212,6 +1361,38 @@
     }
   }
 
+  // Duplas: a barra das duplas é uma linha a mais no topo. Se alguma ficha cair embaixo dos botões
+  // fixos (celular deitado, 3-4 duplas), a barra desce para logo abaixo deles. A faixa "Assistindo"
+  // e o placar aberto (computador) começam embaixo do topo, para não tapar as fichas.
+  // Sem duplas tudo volta ao CSS (os estilos postos aqui são limpos).
+  function fitTeamTop() {
+    const screen = $('#screen-game');
+    const bar = $('#team-bar');
+    const hud = $('.hud');
+    const sb = $('#scoreboard');
+    const spec = $('#spectator-bar');
+    if (!screen || !bar || !hud) return;
+    bar.style.marginTop = '';
+    const on = screen.classList.contains('has-teams') && !!bar.offsetParent;
+    if (!on) {
+      if (sb) sb.style.top = '';
+      if (spec) spec.style.top = '';
+      return;
+    }
+    const btns = [...document.querySelectorAll('.top-actions > *')].filter((e) => e.offsetParent).map((e) => e.getBoundingClientRect());
+    let push = 0;
+    for (const chip of bar.children) {
+      const r = chip.getBoundingClientRect();
+      for (const b of btns) {
+        if (r.top < b.bottom && r.bottom > b.top && r.left < b.right && r.right > b.left) push = Math.max(push, b.bottom - r.top + 4);
+      }
+    }
+    if (push) bar.style.marginTop = `${Math.ceil(push)}px`;
+    const below = Math.ceil(hud.getBoundingClientRect().bottom - screen.getBoundingClientRect().top) + 6;
+    if (spec) spec.style.top = `${below}px`;
+    if (sb) sb.style.top = DESKTOP_SB.matches ? `${below}px` : '';
+  }
+
   function renderLobby(r) {
     const isLeader = r.leaderId === S.myId;
     // excluir a sala por dentro: só o líder vê o botão
@@ -1237,8 +1418,12 @@
     $('#lobby-banner').classList.add('hidden');
 
     const list = $('#lobby-players');
+    // jogo em duplas: cada linha ganha a cor e a forma da dupla
+    const teamsOn = !!(r.options && r.options.teams === 'pairs');
+    const lobbyTeams = teamsOn && Array.isArray(r.teams) ? r.teams : null;
     const html = r.players
       .map((p, i) => {
+        const tm = lobbyTeams ? teamOf(lobbyTeams, p) : null;
         let status;
         if (p.bot) {
           // bot: o tipo (o líder troca clicando) e o botão de remover
@@ -1255,10 +1440,10 @@
         else if (p.ready) status = `<span class="status ready">${t('Pronto ✓')}</span>`;
         else status = `<span class="status">${t('Aguardando')}</span>`;
         return (
-          `<li class="${p.id === S.myId ? 'me' : ''}${S.lobbySeen.has(p.id) ? '' : ' enter'}" style="--i:${i}">${avatar(p.name)}` +
+          `<li class="${p.id === S.myId ? 'me' : ''}${S.lobbySeen.has(p.id) ? '' : ' enter'}${tm ? ' team' : ''}" style="--i:${i}${tm ? `;--tc:${teamColor(tm)}` : ''}">${avatar(p.name)}` +
           '<span class="pinfo">' +
-          `<span class="pname">${esc(p.name)}${p.isLeader ? `<span class="crown" title="${t('Líder da sala')}">👑</span>` : ''}${p.id === S.myId ? ` <span class="muted">${t('(você)')}</span>` : ''}</span>` +
-          `<span class="pdeck"><span class="pskin">${Cards.back({ skin: p.skin })}</span>${esc(skinName(p.skin))}</span>` +
+          `<span class="pname">${teamShape(tm)}${esc(p.name)}${p.isLeader ? `<span class="crown" title="${t('Líder da sala')}">👑</span>` : ''}${p.id === S.myId ? ` <span class="muted">${t('(você)')}</span>` : ''}</span>` +
+          `<span class="pdeck">${tm ? `<span class="pteam">${esc(tm.name)}</span><span class="sep">·</span>` : ''}<span class="pskin">${Cards.back({ skin: p.skin })}</span>${esc(skinName(p.skin))}</span>` +
           '</span>' +
           status +
           '</li>'
@@ -1292,8 +1477,15 @@
         b.classList.toggle('hidden', !isLeader);
       });
     $('#lives-stepper').title = isLeader ? t('De {min} a {max} vidas', { min: r.livesMin, max: r.livesMax }) : t('Só o líder escolhe as vidas');
-    $('#lives-help').textContent = isLeader ? t('Você escolhe (de {min} a {max})', { min: r.livesMin, max: r.livesMax }) : t('Definido pelo líder');
+    // em duplas as vidas são da dupla (uma pilha só para os dois parceiros)
+    $('#lives-label').textContent = teamsOn ? t('Vidas da dupla') : t('Vidas por jogador');
+    $('#lives-help').textContent = !isLeader
+      ? t('Definido pelo líder')
+      : teamsOn
+        ? t('Sugestão: 8 (2 duplas), 6 (3), 5 (4)')
+        : t('Você escolhe (de {min} a {max})', { min: r.livesMin, max: r.livesMax });
     renderMatchOptions(r, isLeader && !r.gameInProgress, isLeader);
+    renderLobbyTeams(r, isLeader && !r.gameInProgress, isLeader);
 
     // uma ação principal por pessoa; a frase ao lado diz exatamente o que falta
     const ready = $('#btn-ready');
@@ -1301,21 +1493,33 @@
     const hint = $('#start-hint');
     const waiting = r.players.filter((p) => !p.isLeader && !p.ready).map((p) => (p.id === S.myId ? t('você') : p.name));
     const names = (list) => list.map((n) => `<b>${esc(n)}</b>`).join(', ');
+    // duplas: precisa de um número par de jogadores, 4 ou mais (bots contam). A frase vem do servidor.
+    const teamOdd = teamsOn && (r.players.length % 2 === 1 || r.players.length < 4);
+    const teamMsg = () =>
+      esc(r.startBlock || t('Jogo em duplas precisa de um número par de jogadores (4, 6 ou 8). Adicione um bot.')) +
+      (isLeader && r.players.length < r.maxPlayers ? ` <button type="button" class="btn btn-sm hint-bot" data-add-bot="static">${t('🤖 Adicionar bot')}</button>` : '');
     let msg;
     if (r.gameInProgress) {
       msg = t('Partida em andamento. Você entra assim que ela terminar.');
     } else if (isLeader) {
       if (r.players.length < r.minPlayers) msg = t('Chame mais gente: precisa de pelo menos <b>{n} jogadores</b>.', { n: r.minPlayers });
       else if (waiting.length) msg = t('Aguardando ficarem prontos: {names}', { names: names(waiting) });
+      else if (teamOdd) msg = teamMsg();
       else msg = t('<b>Todos prontos!</b> Pode começar a partida.');
     } else if (me && me.ready) {
       msg = waiting.length
         ? t('Você está pronto. Aguardando {names}', { names: names(waiting) })
-        : t('Você está pronto. Aguardando <b>{name}</b> começar…', { name: esc(leader ? leader.name : t('o líder')) });
+        : teamOdd
+          ? teamMsg()
+          : t('Você está pronto. Aguardando <b>{name}</b> começar…', { name: esc(leader ? leader.name : t('o líder')) });
     } else {
       msg = t('Escolha seu baralho e toque em <b>Estou pronto</b>.');
     }
-    hint.innerHTML = msg;
+    // só troca quando muda (o botão de bot da frase não pode sumir no meio do toque)
+    if (hint.dataset.html !== msg) {
+      hint.dataset.html = msg;
+      hint.innerHTML = msg;
+    }
     if (isLeader) {
       ready.classList.add('hidden');
       start.classList.remove('hidden');
@@ -1422,6 +1626,69 @@
           : t('A mesa fica {where}', { where: cur && cur.where ? t(cur.where) : t('nesse lugar') });
   }
 
+  // jogo em duplas no lobby: liga/desliga, cartões das duplas, sorteio e as opções das duplas
+  function renderLobbyTeams(r, canEdit, isLeader) {
+    const o = r.options || {};
+    const on = o.teams === 'pairs';
+    const n = r.players.length;
+    const seg = (sel, value) =>
+      $(sel)
+        .querySelectorAll('button')
+        .forEach((b) => {
+          const act = b.dataset.value === String(value);
+          b.classList.toggle('active', act);
+          b.setAttribute('aria-checked', act ? 'true' : 'false');
+          b.disabled = !canEdit;
+        });
+    seg('#opt-teams', on ? 'pairs' : 'off');
+    $('#opt-teams-help').textContent = !on
+      ? t('Vidas em comum e o parceiro sentado na sua frente')
+      : n < 4 || n % 2
+        ? t('Precisa de um número par de jogadores: 4, 6 ou 8 (bots contam)')
+        : t('{n} duplas · parceiros sentam frente a frente', { n: n / 2 });
+    $('#team-box').classList.toggle('hidden', !on);
+    if (!on) return;
+
+    const teamEnd = o.teamEnd === 'last' ? 'last' : 'first';
+    seg('#opt-team-end', teamEnd);
+    $('#opt-team-end-help').textContent =
+      teamEnd === 'last'
+        ? t('Dupla zerada sai junta e o jogo segue até sobrar uma (só muda algo com 3 ou mais duplas)')
+        : t('Acaba quando a primeira dupla zera as vidas (só muda algo com 3 ou mais duplas)');
+    const talk = TALK[o.teamTalk] ? o.teamTalk : 'open';
+    seg('#opt-team-talk', talk);
+    $('#opt-team-talk-help').textContent = t(TALK[talk][2]);
+    const botHand = o.botPartnerHand !== false;
+    seg('#opt-bot-hand', botHand);
+    $('#opt-bot-hand-help').textContent = botHand
+      ? t('Com um bot de parceiro, você vê a mão dele (menos na rodada às cegas)')
+      : t('A mão do bot parceiro fica escondida, como a de todo mundo');
+    const shuffle = $('#btn-shuffle-teams');
+    shuffle.classList.toggle('hidden', !isLeader);
+    shuffle.disabled = !canEdit;
+
+    // cartões das duplas: forma + nome na cor da dupla e os parceiros
+    const byId = new Map(r.players.map((p) => [p.id, p]));
+    const html = (Array.isArray(r.teams) ? r.teams : [])
+      .map((tm) => {
+        const members = (tm.memberIds || []).map((id) => byId.get(id)).filter(Boolean);
+        const rows = members
+          .map((p) => `<li${p.id === S.myId ? ' class="me"' : ''}>${p.bot ? '🤖 ' : ''}${esc(p.name)}${p.id === S.myId ? ` <span class="muted">${t('(você)')}</span>` : ''}</li>`)
+          .join('');
+        const alone = members.length < 2 ? `<li class="tc-alone">${t('precisa de parceiro')}</li>` : '';
+        return (
+          `<div class="team-card${members.some((p) => p.id === S.myId) ? ' mine' : ''}" style="--tc:${teamColor(tm)}">` +
+          `<div class="tc-head">${teamShape(tm)}<b>${esc(tm.name)}</b></div><ul>${rows}${alone}</ul></div>`
+        );
+      })
+      .join('');
+    const box = $('#team-cards');
+    if (box.dataset.html !== html) {
+      box.dataset.html = html;
+      box.innerHTML = html;
+    }
+  }
+
   // ---------- tela 5: jogo ----------
   // Posições na mesa: eu embaixo (90°), os outros em sentido horário.
   function seatLayout(g) {
@@ -1442,6 +1709,9 @@
       : g.players.find((p) => p.id === S.myId);
     if (!me) return;
     $('#screen-game').classList.toggle('spectating', !!S.spectating);
+    // duplas: a barra das duplas ocupa uma linha a mais no topo (o CSS abre espaço para o crachá de
+    // cima, o do parceiro). Antes de tableGeometry(), que lê os raios dos assentos do CSS.
+    $('#screen-game').classList.toggle('has-teams', !!(g.teamMode && Array.isArray(g.teams) && g.teams.length));
     $('#spectator-bar').classList.toggle('hidden', !S.spectating);
     // brilho dourado discreto no rodapé enquanto for a minha vez (apostar ou jogar)
     $('#screen-game').classList.toggle('my-turn', g.turnId === S.myId && me.alive && ['betting', 'playing'].includes(g.phase));
@@ -1501,13 +1771,15 @@
     const screen = $('#screen-game');
     const sb = $('#scoreboard');
     if (!screen || !sb) return;
+    fitTeamTop(); // duplas: o placar começa embaixo da barra das duplas
     if (!DESKTOP_SB.matches) {
       screen.classList.remove('sb-collapsed');
       return;
     }
     // onde o placar fica quando aberto (a altura é a última medida com ele aberto)
     if (!screen.classList.contains('sb-collapsed') && sb.offsetHeight) S.sbHeight = sb.offsetHeight;
-    const area = { right: sb.offsetLeft + (sb.offsetWidth || 250) + 10, top: 52, bottom: 60 + (S.sbHeight || 440) + 10 };
+    const sbTop = parseFloat(sb.style.top) || 60;
+    const area = { right: sb.offsetLeft + (sb.offsetWidth || 250) + 10, top: 52, bottom: sbTop + (S.sbHeight || 440) + 10 };
     const hit = [...document.querySelectorAll('#seats .seat-badge')].some((b) => {
       const r = b.getBoundingClientRect();
       return r.width && r.left < area.right && r.bottom > area.top && r.top < area.bottom;
@@ -1683,9 +1955,11 @@
         return t('Todas as cartas na mesa…');
       case 'trickEnd': {
         if (!g.lastTrick) return '';
-        if (!g.lastTrick.winnerId) return t('Vaza empatada! Ninguém leva.');
+        // duplas: parceiros se anularam
+        const jinx = g.lastTrick.jinx ? '🤞 JINX! · ' : '';
+        if (!g.lastTrick.winnerId) return jinx + t('Vaza empatada! Ninguém leva.');
         const w = g.players.find((p) => p.id === g.lastTrick.winnerId);
-        return g.lastTrick.winnerId === S.myId ? t('Você levou a vaza!') : t('{name} levou a vaza', { name: w ? w.name : '' });
+        return jinx + (g.lastTrick.winnerId === S.myId ? t('Você levou a vaza!') : t('{name} levou a vaza', { name: w ? w.name : '' }));
       }
       case 'roundEnd':
         return t('Fim da rodada {n}', { n: g.roundNumber });
@@ -1711,10 +1985,15 @@
         : '') +
       (g.queuedMods && g.queuedMods.length
         ? `<span class="pill mod next" title="${t('Próximos poderes globais, em ordem')}">${t('próx: {icons}', { icons: g.queuedMods.map((m) => m.icon).join(' ') })}</span>`
+        : '') +
+      // duplas: a regra de conversa na mesa (regra de honra)
+      (g.teamMode && TALK[g.teamTalk]
+        ? `<span class="pill talk" title="${esc(t(TALK[g.teamTalk][2]))}">${TALK[g.teamTalk][0]}<span class="talk-name"> ${esc(t(TALK[g.teamTalk][1]))}</span></span>`
         : '');
     const msg = $('#hud-msg');
     msg.textContent = phaseMessage(g);
     msg.classList.toggle('mine', g.turnId === S.myId && me.alive);
+    renderTeamBar(g);
 
     // ordem de força fica no placar (botão "Placar"), não no topo
     // O Louco inverte a ordem das comuns; no Eclipse a manilha fica oculta até a 1ª vaza
@@ -1730,6 +2009,55 @@
           ? ` <span class="arrow">→</span> <b title="${t('Manilha oculta')}">🌑 ?</b>`
           : '') +
       '</span>';
+  }
+
+  // Barra das duplas (topo): uma ficha por dupla, a minha primeiro. Forma + nome na cor da dupla,
+  // as vidas da dupla e o que falta. A aposta somada só aparece quando a dos parceiros é conhecida.
+  function renderTeamBar(g) {
+    const bar = $('#team-bar');
+    const teams = g.teamMode && Array.isArray(g.teams) ? g.teams.slice() : [];
+    const mt = myTeam(g);
+    if (mt) teams.sort((a, b) => (a.id === mt.id ? -1 : b.id === mt.id ? 1 : 0));
+    const html = teams
+      .map((tm) => {
+        const ids = tm.memberIds || [];
+        let cls;
+        let status;
+        // short: versão curta, para caber numa linha no celular (em pé: nas fichas das outras duplas;
+        // deitado: em todas)
+        let short;
+        if (tm.alive === false) {
+          cls = 'out';
+          status = t('fora da partida');
+          short = t('fora');
+        } else if (tm.betsKnown && tm.need != null) {
+          cls = tm.need > 0 ? 'under' : tm.need === 0 ? 'hit' : 'over';
+          status =
+            tm.need > 0
+              ? t('aposta {bet} · fez {won} · faltam {need}', { bet: tm.bet, won: tm.won, need: tm.need })
+              : tm.need === 0
+                ? t('na meta ✓')
+                : t('passou {n}, descarte!', { n: -tm.need });
+          short = tm.need > 0 ? t('faltam {need}', { need: tm.need }) : tm.need === 0 ? '✓' : t('passou {n}', { n: -tm.need });
+        } else {
+          cls = 'wait';
+          status = t('apostas: {n}/{total}', { n: tm.betsIn || 0, total: ids.length });
+          short = status;
+        }
+        const title = `${tm.name}: ${ids.map(nameOf).join(', ')} · ${status}`;
+        return (
+          `<div class="team-chip ${cls}${mt && tm.id === mt.id ? ' mine' : ''}" style="--tc:${teamColor(tm)}" title="${esc(title)}">` +
+          `${teamShape(tm)}<b class="tc-name">${esc(tm.name)}</b>` +
+          hearts(Math.max(0, Number(tm.lives) || 0), tm.startLives || g.startLives) +
+          `<span class="tc-status">${esc(status)}</span><span class="tc-short">${esc(short)}</span></div>`
+        );
+      })
+      .join('');
+    bar.classList.toggle('hidden', !html);
+    if (bar.dataset.html !== html) {
+      bar.dataset.html = html;
+      bar.innerHTML = html;
+    }
   }
 
   function renderVira({ g }) {
@@ -1802,10 +2130,23 @@
     const sec = Math.max(0, Math.ceil(ms / 1000));
     return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
   };
-  function offTag(p) {
+  function offTag(p, g) {
     if (p.offLeftMs == null) return '<span class="off-tag">off</span>';
     const until = (S.stateAt || Date.now()) + p.offLeftMs;
+    // duplas: ninguém é eliminado por cair; em poucos segundos o piloto automático assume
+    if (g && g.teamMode) {
+      return `<span class="off-tag auto-soon" data-until="${until}" data-auto="1" title="${esc(t('Caiu: o piloto automático joga por ele até ele voltar'))}">${autoSoon(until)}</span>`;
+    }
     return `<span class="off-tag" data-until="${until}" title="${esc(t('Caiu: se não voltar a tempo, é eliminado'))}">off ${fmtLeft(until - Date.now())}</span>`;
+  }
+  // "piloto automático em 12s" (no celular só "🤖 12s": o texto longo some pelo CSS)
+  function autoSoon(until) {
+    const s = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+    return `🤖<i> ${esc(t('piloto automático em {s}s', { s }))}</i><b> ${s}s</b>`;
+  }
+  // no piloto automático (duplas): o jogo joga por ele até ele voltar
+  function autoTag() {
+    return `<span class="auto-tag" title="${esc(t('Piloto automático: o jogo joga por ele até ele voltar'))}">🤖<i> ${esc(t('piloto automático'))}</i></span>`;
   }
   // tempo por vez (opção turnLimit): relógio no crachá de quem está na vez, mesmo esquema do "off"
   const turnUntil = (g) => (g && g.turnId && g.turnLeftMs != null ? (S.stateAt || Date.now()) + g.turnLeftMs : null);
@@ -1834,7 +2175,8 @@
   }
   setInterval(() => {
     document.querySelectorAll('.off-tag[data-until]').forEach((el) => {
-      el.textContent = `off ${fmtLeft(Number(el.dataset.until) - Date.now())}`;
+      if (el.dataset.auto) el.innerHTML = autoSoon(Number(el.dataset.until));
+      else el.textContent = `off ${fmtLeft(Number(el.dataset.until) - Date.now())}`;
     });
     document.querySelectorAll('.turn-clock[data-until]').forEach((el) => {
       const left = Number(el.dataset.until) - Date.now();
@@ -1844,10 +2186,14 @@
   }, 1000);
 
   function badgeInner(p, g) {
+    // duplas: forma da dupla antes do nome, etiqueta "parceiro" em cima do crachá e o piloto automático
+    const tm = g.teamMode ? teamOf(g.teams, p) : null;
+    const presence = p.autopilot ? autoTag() : p.connected ? '' : offTag(p, g);
     return (
       avatar(p.name) +
+      (tm && isPartner(g, p) ? `<span class="partner-tag">${esc(t('parceiro'))}</span>` : '') +
       '<div class="seat-info">' +
-      `<div class="seat-name"><span class="nm">${esc(p.name)}</span>${g.dealerId === p.id ? `<span class="chip" title="${t('Deu as cartas')}">D</span>` : ''}${powerTag(p)}${p.connected ? '' : offTag(p)}${turnTag(p, g)}</div>` +
+      `<div class="seat-name">${teamShape(tm)}<span class="nm">${esc(p.name)}</span>${g.dealerId === p.id ? `<span class="chip" title="${t('Deu as cartas')}">D</span>` : ''}${powerTag(p)}${presence}${turnTag(p, g)}</div>` +
       hearts(Math.max(0, p.lives), g.startLives) +
       scorePill(p, g) +
       flagChips(p) +
@@ -1901,6 +2247,7 @@
 
       const badge = seat.lastElementChild;
       badge.innerHTML = badgeInner(p, g);
+      teamRing(badge, g, p);
       ctx.badges.set(p.id, badge);
     }
     wrap.querySelectorAll('.seat').forEach((seat) => {
@@ -1936,8 +2283,18 @@
       (!me.alive ? ' out' : '') +
       (isTrickEnd && g.lastTrick.winnerId === me.id ? ' won' : '');
     b.innerHTML = badgeInner(me, g);
+    teamRing(b, g, me);
     ctx.badges.set(me.id, b);
     renderPowerButtons(me);
+  }
+
+  // duplas: anel na cor da dupla em volta do crachá (o parceiro ganha um anel mais forte)
+  function teamRing(badge, g, p) {
+    const tm = g.teamMode ? teamOf(g.teams, p) : null;
+    badge.classList.toggle('team', !!tm);
+    badge.classList.toggle('partner', !!tm && isPartner(g, p));
+    if (tm) badge.style.setProperty('--tc', teamColor(tm));
+    else badge.style.removeProperty('--tc');
   }
 
   // dois botões de poder ao lado do meu crachá: pessoal (dourado) e global (azul).
@@ -2192,6 +2549,11 @@
         if (g.lastTrick.winnerId === play.playerId) c.classList.add('winner');
         else if (g.lastTrick.cancelledIds.includes(play.playerId)) c.classList.add('cancelled');
         else if (g.lastTrick.winnerId) c.classList.add('loser');
+        // duplas: as cartas dos parceiros que se anularam ganham um 🤞
+        if (g.lastTrick.jinx && (g.lastTrick.jinx.ids || []).includes(play.playerId)) {
+          c.classList.add('jinx');
+          c.insertAdjacentHTML('beforeend', `<div class="trick-jinx" title="${esc(t('🤞 JINX!'))}">🤞</div>`);
+        }
         if (wb) {
           // voa até quem levou a vaza
           const cx = table.left + table.width * px;
@@ -2225,10 +2587,11 @@
     const list = $('#sb-list');
     const html = seats
       .map(({ p }) => {
-        const cls = (g.turnId === p.id ? 'turn ' : '') + (!p.alive ? 'out ' : '') + (p.id === S.myId ? 'me' : '');
+        const tm = g.teamMode ? teamOf(g.teams, p) : null;
+        const cls = (g.turnId === p.id ? 'turn ' : '') + (!p.alive ? 'out ' : '') + (p.id === S.myId ? 'me ' : '') + (tm ? 'team' : '');
         return (
-          `<li class="${cls.trim()}" data-pid="${esc(p.id)}" title="${t('Ver os poderes')}">${avatar(p.name)}` +
-          `<span class="sb-name">${esc(p.id === S.myId ? t('Você') : p.name)}${g.dealerId === p.id ? `<span class="chip" title="${t('Deu as cartas')}">D</span>` : ''}${powerTag(p)}</span>` +
+          `<li class="${cls.trim()}" data-pid="${esc(p.id)}" title="${t('Ver os poderes')}"${tm ? ` style="--tc:${teamColor(tm)}"` : ''}>${avatar(p.name)}` +
+          `<span class="sb-name">${teamShape(tm)}${esc(p.id === S.myId ? t('Você') : p.name)}${g.dealerId === p.id ? `<span class="chip" title="${t('Deu as cartas')}">D</span>` : ''}${powerTag(p)}${p.autopilot ? autoTag() : ''}</span>` +
           hearts(Math.max(0, p.lives), g.startLives) +
           scorePill(p, g, true) +
           '</li>'
@@ -2384,11 +2747,14 @@
     }
     // jogador da vez caiu da conexão: a mesa espera; qualquer um na mesa pode jogar por ele
     const turnPlayer = g.players.find((p) => p.id === g.turnId);
-    if (turnPlayer && !turnPlayer.connected && (g.phase === 'betting' || g.phase === 'playing')) {
+    // duplas: no piloto automático o jogo já joga por ele (nada a esperar). Antes disso também não
+    // tem "jogar por ele": a jogada forçada é burra (aposta 0, primeira carta) e um adversário
+    // poderia usá-la contra a dupla; o piloto automático, que joga pela dupla, assume em segundos.
+    if (turnPlayer && !turnPlayer.connected && !turnPlayer.autopilot && (g.phase === 'betting' || g.phase === 'playing')) {
       html =
         `<div class="ap-title">${t('{name} caiu da conexão', { name: esc(turnPlayer.name) })}</div>` +
-        `<div class="ap-sub">${t('A mesa espera até 1min30 ele voltar; depois disso ele é eliminado.')}</div>` +
-        `<button type="button" id="btn-force" class="btn btn-sm" style="margin-top:8px">${t('Jogar por ele agora')}</button>`;
+        `<div class="ap-sub">${g.teamMode ? t('Em instantes o piloto automático joga por ele, até ele voltar.') : t('A mesa espera até 1min30 ele voltar; depois disso ele é eliminado.')}</div>` +
+        (g.teamMode ? '' : `<button type="button" id="btn-force" class="btn btn-sm" style="margin-top:8px">${t('Jogar por ele agora')}</button>`);
     }
     // no celular o painel só aparece quando tem um botão (o topo já mostra o status)
     wrap.classList.toggle('has-action', html.includes('btn-force'));
@@ -2407,33 +2773,74 @@
     return { gain, loss: Math.max(0, lost) };
   }
 
+  // Resumo da rodada em duplas: uma linha por dupla (cor do resultado), os parceiros em cinza
+  // embaixo e quem cobriu quem. Ninguém aparece como "o que errou": só a soma da dupla conta.
+  function teamSummaryRows(g, me) {
+    let i = 0;
+    return g.teamSummary
+      .map((ts) => {
+        const { gain, loss } = lifeDelta(ts);
+        const cls = ts.broke ? 'elim' : loss > 0 ? 'miss' : gain > 0 ? 'hit gain' : 'hit';
+        const lostTxt = `−${plural(loss, 'vida', 'vidas')}`;
+        const res = ts.broke
+          ? (loss > 0 ? `${lostTxt} · ` : '') + t('zerou!')
+          : loss > 0
+            ? lostTxt
+            : gain > 0
+              ? t('Acertou ✓ +{lives}', { lives: plural(gain, 'vida', 'vidas') })
+              : t('Acertou ✓');
+        const meld = ts.meld ? ` <span class="meld-tag" title="${esc(t('Sintonia total: cada um cravou a própria aposta'))}">🎺</span>` : '';
+        const after = Math.max(0, ts.lives);
+        const lostShown = Math.max(0, Math.min(ts.lives + loss, g.startLives) - after);
+        let html =
+          `<tr class="team-row ${cls}" style="--i:${i++};--tc:${teamColor(ts)}"><td>${teamShape(ts)} ${esc(ts.name)}</td><td>${ts.bet}</td><td>${ts.won}</td>` +
+          `<td class="res"><span class="res-tag">${res}</span>${meld}</td><td>${hearts(after, g.startLives, lostShown)}</td></tr>`;
+        // parceiros (aposta e vazas de cada um), sem resultado próprio
+        const team = (g.teams || []).find((x) => x.id === ts.teamId);
+        const ids = team ? team.memberIds || [] : [];
+        for (const r of g.roundSummary.filter((x) => (x.teamId != null ? x.teamId === ts.teamId : ids.includes(x.id)))) {
+          html += `<tr class="member" style="--i:${i++}"><td>${esc(r.name)}</td><td>${r.bet}</td><td>${r.won}</td><td></td><td></td></tr>`;
+        }
+        for (const c of ts.covers || []) {
+          const by = c.byId === me.id ? t('Você') : c.byName;
+          const who = c.forId === me.id ? t('você') : c.forName;
+          html += `<tr class="cover" style="--i:${i++}"><td colspan="5">🛟 ${esc(t('{by} cobriu {who}', { by, who }))}</td></tr>`;
+        }
+        return html;
+      })
+      .join('');
+  }
+
   function renderOverlay(g, me) {
     const ov = $('#overlay');
     if (g.phase === 'roundEnd' && g.roundSummary) {
       // o idioma entra na chave: trocar de idioma redesenha o resumo (os sons tocam uma vez só)
-      const key = `round-${g.roundNumber}-${I18N.lang}`;
+      const teamView = !!g.teamMode && Array.isArray(g.teamSummary) && g.teamSummary.length > 0;
+      const key = `round-${g.roundNumber}-${I18N.lang}-${teamView ? 'teams' : 'ffa'}`;
       if (ov.dataset.key === key) return;
       ov.dataset.key = key;
-      const rows = g.roundSummary
-        .map((r, i) => {
-          // Alta Aposta / Lua Cheia: cravar pode dar +1 vida (gained > 0 ou lost < 0)
-          const { gain, loss } = lifeDelta(r);
-          const cls = r.eliminated ? 'elim' : loss > 0 ? 'miss' : gain > 0 ? 'hit gain' : 'hit';
-          const res = r.eliminated
-            ? t('Eliminado')
-            : loss > 0
-              ? `−${plural(loss, 'vida', 'vidas')}`
-              : gain > 0
-                ? t('Acertou ✓ +{lives}', { lives: plural(gain, 'vida', 'vidas') })
-                : t('Acertou ✓');
-          const after = Math.max(0, r.lives);
-          const lostShown = Math.max(0, Math.min(r.lives + loss, g.startLives) - after);
-          return `<tr class="${cls}" style="--i:${i}"><td>${esc(r.name)}</td><td>${r.bet}</td><td>${r.won}</td><td class="res"><span class="res-tag">${res}</span></td><td>${hearts(after, g.startLives, lostShown)}</td></tr>`;
-        })
-        .join('');
+      const rows = teamView
+        ? teamSummaryRows(g, me)
+        : g.roundSummary
+            .map((r, i) => {
+              // Alta Aposta / Lua Cheia: cravar pode dar +1 vida (gained > 0 ou lost < 0)
+              const { gain, loss } = lifeDelta(r);
+              const cls = r.eliminated ? 'elim' : loss > 0 ? 'miss' : gain > 0 ? 'hit gain' : 'hit';
+              const res = r.eliminated
+                ? t('Eliminado')
+                : loss > 0
+                  ? `−${plural(loss, 'vida', 'vidas')}`
+                  : gain > 0
+                    ? t('Acertou ✓ +{lives}', { lives: plural(gain, 'vida', 'vidas') })
+                    : t('Acertou ✓');
+              const after = Math.max(0, r.lives);
+              const lostShown = Math.max(0, Math.min(r.lives + loss, g.startLives) - after);
+              return `<tr class="${cls}" style="--i:${i}"><td>${esc(r.name)}</td><td>${r.bet}</td><td>${r.won}</td><td class="res"><span class="res-tag">${res}</span></td><td>${hearts(after, g.startLives, lostShown)}</td></tr>`;
+            })
+            .join('');
       ov.innerHTML =
-        `<div class="modal"><h2>${t('Fim da rodada {n}', { n: g.roundNumber })}</h2>` +
-        `<table><thead><tr><th>${t('Jogador')}</th><th>${t('Apostou')}</th><th>${t('Fez')}</th><th>${t('Resultado')}</th><th>${t('Vidas')}</th></tr></thead><tbody>${rows}</tbody></table>` +
+        `<div class="modal${teamView ? ' teams' : ''}"><h2>${t('Fim da rodada {n}', { n: g.roundNumber })}</h2>` +
+        `<table><thead><tr><th>${teamView ? t('Dupla') : t('Jogador')}</th><th>${t('Apostou')}</th><th>${t('Fez')}</th><th>${t('Resultado')}</th><th>${t('Vidas')}</th></tr></thead><tbody>${rows}</tbody></table>` +
         `<p class="muted">${t('Próxima rodada em instantes…')}</p></div>`;
       ov.classList.remove('hidden', 'leaving');
       const mine = g.roundSummary.find((r) => r.id === me.id);
@@ -2463,10 +2870,49 @@
   // tela fica até o jogador tocar em "Voltar ao lobby", para dar tempo de ler.
   function showEnd(g) {
     const key = `${g.roundNumber}-${g.result.winnerId}-${g.result.ranking.map((r) => r.id).join(',')}`;
-    if (S.end && S.end.key === key) return;
+    const teamGame = Array.isArray(g.result.teams) && g.result.teams.length > 0;
+    if (S.end && S.end.key === key) {
+      // duplas: trocou o idioma e o servidor mandou o resultado de novo (nomes das duplas traduzidos)
+      if (teamGame && JSON.stringify(S.end.result) !== JSON.stringify(g.result)) {
+        S.end.result = g.result;
+        renderEnd();
+      }
+      return;
+    }
     S.end = { key, result: g.result };
     renderEnd();
-    if (once(`confetti-${key}`)) confetti($('#end-screen'));
+    if (once(`confetti-${key}`)) {
+      // duplas: confete nas cores de quem venceu; quem está na dupla vencedora ganha uma segunda leva
+      const winners = teamGame ? g.result.teams.filter((tm) => (g.result.winnerTeamIds || []).includes(tm.id)) : [];
+      const palette = winners.map(teamColor);
+      confetti($('#end-screen'), palette);
+      if (teamGame && (g.result.winnerIds || []).includes(S.myId)) setTimeout(() => S.end && confetti($('#end-screen'), palette), 900);
+    }
+  }
+
+  // cabeçalho do fim em duplas: a(s) dupla(s) vencedora(s) com os parceiros e o placar das duplas
+  function endTeamHead(result, winnerIds) {
+    const names = new Map(result.ranking.map((r) => [r.id, r.name]));
+    const members = (tm) => (tm.memberIds || []).map((id) => (id === S.myId ? t('você') : names.get(id) || nameOf(id))).join(' & ');
+    const winners = result.teams.filter((tm) => (result.winnerTeamIds || []).includes(tm.id));
+    const merger = !!result.merger || winners.length > 1;
+    const iWon = winnerIds.includes(S.myId);
+    const title = merger
+      ? t('🤝 Fusão! Vitória dividida')
+      : winners.length
+        ? t('Vitória da dupla {name}!', { name: esc(winners[0].name) })
+        : result.winnerName
+          ? t('{name} venceu!', { name: esc(result.winnerName) })
+          : t('Empate!');
+    const chip = (tm, win) =>
+      `<li class="end-team${win ? ' win' : ''}" style="--tc:${teamColor(tm)}">${teamShape(tm)}<b>${esc(tm.name)}</b>` +
+      `<small>${esc(members(tm))}</small><span class="et-lives">${esc(plural(Math.max(0, Number(tm.lives) || 0), 'vida', 'vidas'))}</span></li>`;
+    const others = result.teams.filter((tm) => !winners.includes(tm)).sort((a, b) => b.lives - a.lives);
+    return (
+      `<div class="end-head teams"><div class="trophy" aria-hidden="true">${merger ? '🤝' : '🏆'}</div><h2>${title}</h2>` +
+      (iWon ? `<p class="end-you">${merger ? t('Sua dupla divide a vitória! 🎉') : t('Sua dupla venceu! 🎉')}</p>` : '') +
+      `<ul class="end-teams">${winners.map((tm) => chip(tm, true)).join('')}${others.map((tm) => chip(tm, false)).join('')}</ul></div>`
+    );
   }
 
   function hideEnd() {
@@ -2487,13 +2933,20 @@
       for (const r of rows) if (val(r) > 0 && (!top || val(r) > val(top))) top = r;
       return top;
     };
+    // duplas: as vidas são da dupla, então nada de "quem mais perdeu vidas" (ninguém é o culpado);
+    // no lugar entram quem mais cobriu o parceiro e o rei do JINX
+    const teamGame = Array.isArray(result.teams) && result.teams.length > 0;
+    const winnerIds = Array.isArray(result.winnerIds) ? result.winnerIds : result.winnerId ? [result.winnerId] : [];
     const highlights = [
       ['🎯', 'Mais certeiro', best((r) => (r.stats.rounds ? pct(r.stats) + r.stats.hits / 1000 : 0)), (r) => `${pct(r.stats)}%`],
       ['🃏', 'Mais vazas', best((r) => r.stats.tricks), (r) => r.stats.tricks],
       ['⚔️', 'Matador de manilhas', best((r) => r.stats.kills), (r) => r.stats.kills],
-      ['💔', 'Mais vidas perdidas', best((r) => r.stats.livesLost), (r) => r.stats.livesLost],
+      teamGame
+        ? ['🛟', 'Quem mais cobriu o parceiro', best((r) => r.stats.covers || 0), (r) => r.stats.covers]
+        : ['💔', 'Mais vidas perdidas', best((r) => r.stats.livesLost), (r) => r.stats.livesLost],
+      teamGame ? ['🤞', 'Rei do JINX', best((r) => r.stats.jinxes || 0), (r) => r.stats.jinxes] : null,
     ]
-      .filter((h) => h[2])
+      .filter((h) => h && h[2])
       .map(([icon, label, r, v]) => `<li><span class="end-hl-icon" aria-hidden="true">${icon}</span><span class="end-hl-label">${esc(t(label))}</span><b>${esc(r.name)}</b><span class="end-hl-val">${esc(String(v(r)))}</span></li>`)
       .join('');
     const guess = (g) => (g === 'hit' ? t('Acertou') : g === 'miss' ? t('Errou') : '—');
@@ -2502,6 +2955,25 @@
         const st = r.stats;
         let j = 0;
         const stat = (label, value) => `<div class="end-stat" style="--j:${i * 9 + j++}"><span>${esc(t(label))}</span><b>${value}</b></div>`;
+        if (teamGame) {
+          // duplas: parceiros dividem a posição e as vidas; sem vidas perdidas/ganhas por pessoa
+          const tm = teamOf(result.teams, r);
+          return (
+            `<article class="end-card team${r.id === S.myId ? ' me' : ''}${winnerIds.includes(r.id) ? ' first' : ''}" style="--i:${i};--tc:${teamColor(tm)}">` +
+            `<header><span class="pos">${ordinal(r.position)}</span><span class="end-name">${teamShape(tm)} ${esc(r.name)}${r.id === S.myId ? ` <small>(${esc(t('você'))})</small>` : ''}</span>` +
+            `<span class="end-lives">${r.alive ? esc(tm ? tm.name : plural(Math.max(0, r.lives), 'vida', 'vidas')) : esc(t('eliminado'))}</span></header>` +
+            '<div class="end-stats">' +
+            stat('Apostas certas', `${st.hits}/${st.rounds} <small>${pct(st)}%</small>`) +
+            stat('Vazas', st.tricks) +
+            stat('Manilhas jogadas', st.manilhas) +
+            stat('Manilhas matadas', st.kills) +
+            stat('Coberturas', st.covers || 0) +
+            stat('JINX', st.jinxes || 0) +
+            stat('Poderes usados', st.powers) +
+            (st.timeouts ? stat('Tempo esgotado', st.timeouts) : '') +
+            '</div></article>'
+          );
+        }
         return (
           `<article class="end-card${r.id === S.myId ? ' me' : ''}${i === 0 && result.winnerId ? ' first' : ''}" style="--i:${i}">` +
           `<header><span class="pos">${ordinal(r.position)}</span><span class="end-name">${esc(r.name)}${r.id === S.myId ? ` <small>(${esc(t('você'))})</small>` : ''}</span>` +
@@ -2523,7 +2995,9 @@
     const box = $('#end-screen');
     box.innerHTML =
       '<div class="end-inner">' +
-      `<div class="end-head"><div class="trophy" aria-hidden="true">🏆</div><h2>${result.winnerName ? t('{name} venceu!', { name: esc(result.winnerName) }) : t('Empate!')}</h2></div>` +
+      (teamGame
+        ? endTeamHead(result, winnerIds)
+        : `<div class="end-head"><div class="trophy" aria-hidden="true">🏆</div><h2>${result.winnerName ? t('{name} venceu!', { name: esc(result.winnerName) }) : t('Empate!')}</h2></div>`) +
       (highlights ? `<ul class="end-highlights">${highlights}</ul>` : '') +
       `<div class="end-cards">${cards}</div>` +
       `<div class="end-foot"><button type="button" class="btn btn-primary end-back" id="btn-end-back">${esc(t('Voltar ao lobby'))}</button></div>` +
@@ -2702,7 +3176,8 @@
     if (!b || b.disabled) return;
     const r = S.rooms.find((x) => x.id === b.dataset.room);
     if (!r) return;
-    if (!r.locked) return joinRoom(r.id);
+    // sem senha, ou voltando ao meu lugar guardado (o servidor dispensa a senha de quem volta)
+    if (!r.locked || seatFor(r.id)) return joinRoom(r.id);
     // sala com senha: abre (ou fecha) o campo de senha logo abaixo dela
     roomsError('');
     S.delRoom = null;
@@ -2809,6 +3284,28 @@
     const b = e.target.closest('button[data-value]');
     if (b && !b.disabled) sendOptions({ env: b.dataset.value });
   });
+  // jogo em duplas: liga/desliga e as opções das duplas (só o líder; o servidor valida)
+  for (const [sel, key] of [['#opt-teams', 'teams'], ['#opt-team-end', 'teamEnd'], ['#opt-team-talk', 'teamTalk']]) {
+    $(sel).addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-value]');
+      if (b && !b.disabled) sendOptions({ [key]: b.dataset.value });
+    });
+  }
+  $('#opt-bot-hand').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-value]');
+    if (b && !b.disabled) sendOptions({ botPartnerHand: b.dataset.value === 'true' });
+  });
+  // sortear as duplas de novo (o servidor evita repetir os parceiros das últimas partidas)
+  $('#btn-shuffle-teams').addEventListener('click', (e) => {
+    if (e.currentTarget.disabled) return;
+    sfx('flip');
+    send({ type: 'shuffleTeams' });
+  });
+  // duplas com número ímpar de jogadores: a frase do rodapé traz um botão para adicionar um bot
+  $('#start-hint').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-add-bot]');
+    if (b && !b.disabled) send({ type: 'addBot', kind: b.dataset.addBot });
+  });
 
   // palpite: botões gerados em renderSideBet (delegação)
   $('#side-bet').addEventListener('click', (e) => {
@@ -2841,6 +3338,10 @@
   $('#btn-quit').addEventListener('click', () => {
     const d = $('#quit-dialog');
     d.classList.toggle('spectator', !!S.spectating);
+    // duplas: quem sai não é eliminado, o lugar fica no piloto automático (só para quem ainda joga;
+    // a dupla que já está fora da partida não tem o que deixar no piloto automático)
+    const mine = myGamePlayer();
+    d.classList.toggle('team', !!(S.room && S.room.game && S.room.game.teamMode && mine && mine.alive));
     d.returnValue = '';
     d.showModal();
   });
@@ -3247,12 +3748,16 @@
       if (S.room && S.room.phase === 'game') render();
       fitLobbyHead();
       fitHud();
+      fitTeamTop();
     }, 120);
   });
   // o painel do lobby entra com animação de escala: mede de novo quando ela termina
   $('#screen-lobby').addEventListener('animationend', fitLobbyHead);
   $('#screen-game').addEventListener('animationend', (e) => {
-    if (e.target.classList && e.target.classList.contains('hud')) fitHud();
+    if (e.target.classList && e.target.classList.contains('hud')) {
+      fitHud();
+      fitTeamTop();
+    }
   });
 
   // voltar ao app (celular bloqueado, troca de aba): reconecta na hora e reacende a tela

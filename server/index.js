@@ -259,7 +259,8 @@ function roomList() {
     id: e.id,
     name: e.name,
     locked: !!e.passHash,
-    players: e.room.players.length,
+    // jogo em duplas: o lugar de quem saiu continua dele e não deixa a sala "cheia" para ele voltar
+    players: e.room.listedCount,
     maxPlayers: Room.MAX_PLAYERS,
     phase: e.room.phase,
   }));
@@ -268,6 +269,8 @@ function roomList() {
 // tudo que sai para o navegador vai no idioma escolhido por ele (public/i18n.js)
 function sendTo(ws, obj) {
   if (!ws || ws.readyState !== ws.OPEN) return;
+  // entrando numa sala (joinRoom): espera o 'welcome'
+  if (ws.held) return void ws.held.push(obj);
   // erros de room.js/game.js voltam como string em PT (ou tx): a própria frase é a chave
   if (obj.message != null) obj = { ...obj, message: I18N.translate(ws.lang, obj.message) };
   ws.send(JSON.stringify(I18N.localize(ws.lang, obj)));
@@ -324,12 +327,29 @@ async function joinRoom(ws, entry, msg, creator = false) {
       return sendTo(ws, { type: 'joinError', message: 'Senha incorreta.', reason: 'password', roomId: entry.id });
     }
   }
-  const r = room.join(ws, msg.name, token || null, msg.skin);
-  if (!r.ok) return sendTo(ws, { type: 'joinError', message: r.error, roomId: entry.id });
+  // O que a própria entrada dispara para esta conexão (quem volta do piloto automático gera o aviso
+  // "voltou" e um estado novo) só sai depois do 'welcome': antes dele o navegador ainda não sabe quem
+  // é (o aviso sairia na terceira pessoa e a mesa piscaria a lista de salas).
+  ws.held = [];
+  let r;
+  let held;
+  try {
+    r = room.join(ws, msg.name, token || null, msg.skin);
+  } finally {
+    held = ws.held;
+    ws.held = null;
+  }
+  if (!r.ok) {
+    for (const m of held) sendTo(ws, m);
+    return sendTo(ws, { type: 'joinError', message: r.error, roomId: entry.id });
+  }
   ws.roomId = entry.id;
   if (rejoin && !r.reconnected) room.restoreSeat(r.player, rejoin.seat);
   entry.dropped.delete(token);
   sendTo(ws, { type: 'welcome', playerId: r.player.id, token: r.player.token, name: r.player.name, roomId: entry.id, roomName: entry.name });
+  // os avisos seguem na ordem; o estado segurado ficou velho (sai um novo no fim) e a lista de salas
+  // não interessa a quem já está na sala
+  for (const m of held) if (m.type === 'event') sendTo(ws, m);
   // histórico do chat para quem entra (ou volta depois de cair)
   // "now" deixa o navegador acertar a hora do histórico pelo relógio dele
   sendTo(ws, { type: 'chatHistory', messages: room.chat, now: Date.now() });
@@ -451,7 +471,8 @@ function handle(ws, msg) {
     }
     case 'leave': {
       // saiu de propósito no meio da partida (confirmou "Sair e desistir"): eliminado na hora, sem
-      // a espera de 1min30 de quem só caiu
+      // a espera de 1min30 de quem só caiu (jogo em duplas: o lugar vai na hora para o piloto automático
+      // e continua dele; volta pela lista de salas com o mesmo nome: Room.heldSeat)
       if (player && room.game && player.inGame) room.game.forfeit(player.id);
       leaveRoom(ws);
       sendTo(ws, { type: 'left' });
@@ -516,6 +537,12 @@ function handle(ws, msg) {
     case 'setOptions': {
       if (!player) return;
       const err = room.setOptions(player, msg.options || {});
+      if (err) return sendTo(ws, { type: 'error', message: err });
+      return broadcastState(entry);
+    }
+    case 'shuffleTeams': {
+      if (!player) return;
+      const err = room.shuffleTeams(player);
       if (err) return sendTo(ws, { type: 'error', message: err });
       return broadcastState(entry);
     }
