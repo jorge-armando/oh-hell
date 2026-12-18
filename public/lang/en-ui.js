@@ -223,4 +223,21 @@
   Fechar: 'Close',
   Tutorial: 'Tutorial',
   'Aprenda a jogar': 'Learn to play',
+
+  // ---------- lobby: jogo em duplas ----------
+  'Jogo em duplas': 'Team game',
+  'Cada um por si': 'Free-for-all',
+  Duplas: 'Pairs',
+  'As duplas': 'The pairs',
+  '🔀 Sortear duplas': '🔀 Shuffle pairs',
+  'Quando acaba': 'Match ends',
+  'Primeira dupla zerada': 'First team broke',
+  'Última dupla de pé': 'Last team standing',
+  'Conversa na mesa': 'Table talk',
+  'Mesa aberta': 'Open table',
+  'Vale tudo': 'Anything goes',
+  'Cara de paisagem': 'Poker face',
+  'Ver a mão do bot parceiro': "See your bot partner's hand",
+  'Seu lugar fica no piloto automático até você voltar: é só entrar de novo nesta sala. A dupla não perde nada por isso.':
+    'Your seat goes on autopilot until you come back: just join this room again. Your team loses nothing for it.',
 });

@@ -2679,3 +2679,172 @@ body:not(.in-game) #btn-quit.quit-btn { display: none; }
 .quit-dialog .quit-spectator, .quit-dialog.spectator .quit-player { display: none; }
 .quit-dialog.spectator .quit-spectator { display: block; }
 @media (max-width: 700px) { .spectator-bar { font-size: 0.75rem; top: calc(84px + env(safe-area-inset-top)); white-space: normal; text-align: center; width: max-content; max-width: 90vw; } }
+
+/* =====================================================================
+   Jogo em duplas: vidas em comum, parceiros frente a frente.
+   Cor (--tc), forma e nome de cada dupla vêm do servidor (server/teams.js).
+   ===================================================================== */
+.team-shape { color: var(--tc, var(--muted)); font-weight: 900; margin-right: 4px; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55); line-height: 1; }
+
+/* lobby: opção, cartões das duplas e as fileiras dos jogadores tingidas */
+.team-box { padding: 4px 0 2px; }
+.team-box-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 0 8px; border-top: 1px solid var(--lobby-line, rgba(255, 255, 255, 0.07)); }
+.team-shuffle { flex: none; }
+#screen-lobby .team-shuffle { background: var(--lobby-ctl-bg); box-shadow: inset 0 0 0 1px var(--lobby-ctl); color: var(--text); }
+#screen-lobby .team-shuffle:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
+.team-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin-bottom: 6px; }
+.team-card {
+  padding: 8px 10px; border-radius: 5px; min-width: 0;
+  background: color-mix(in srgb, var(--tc) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--tc) 40%, transparent); box-shadow: inset 3px 0 0 var(--tc);
+  animation: team-card-in 0.35s cubic-bezier(0.2, 1.3, 0.3, 1) backwards;
+}
+.team-card.mine { background: color-mix(in srgb, var(--tc) 18%, transparent); border-color: var(--tc); }
+@keyframes team-card-in { from { opacity: 0; transform: scale(0.92); } }
+.tc-head { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.tc-head b { color: var(--tc); font-weight: 900; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.team-card ul { list-style: none; margin: 4px 0 0; padding: 0; font-size: 0.8rem; font-weight: 700; line-height: 1.35; }
+.team-card li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.team-card .tc-alone { color: #ffb08a; font-style: italic; font-weight: 600; }
+/* opções com nomes compridos: botões numa linha própria, com a largura toda (podem quebrar linha) */
+.lobby-settings.team-wide { flex-direction: column; align-items: stretch; gap: 8px; }
+.team-wide .segmented { display: flex; width: 100%; }
+.team-wide .segmented button { flex: 1 1 0; padding: 6px 8px; white-space: normal; line-height: 1.15; }
+#screen-lobby .player-list li.team { background: color-mix(in srgb, var(--tc) 8%, transparent); box-shadow: inset 3px 0 0 var(--tc); }
+#screen-lobby .player-list li.team.me { background: color-mix(in srgb, var(--tc) 14%, transparent); box-shadow: inset 3px 0 0 var(--tc), inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
+.player-list li.team .pdeck { max-width: 100%; overflow: hidden; white-space: nowrap; }
+.player-list .pteam { color: var(--tc); font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.player-list .pdeck .sep { opacity: 0.5; }
+.start-hint .hint-bot { margin-left: 6px; padding: 3px 10px; font-size: 0.8rem; vertical-align: middle; }
+
+/* mesa: anel na cor da dupla em volta do crachá (a borda e o brilho continuam sendo da vez) */
+.seat-badge.team, .me-badge.team { outline: 2px solid color-mix(in srgb, var(--tc) 70%, transparent); outline-offset: 2px; }
+.seat-badge.partner { outline: 3px solid var(--tc); }
+.partner-tag {
+  position: absolute; left: 50%; top: 0; z-index: 2; transform: translate(-50%, -75%); pointer-events: none;
+  padding: 1px 7px; border-radius: 999px; background: var(--tc); color: #0b1220;
+  font-size: 0.56rem; font-weight: 900; letter-spacing: 0.5px; text-transform: uppercase; white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+/* piloto automático: azul de bot; o texto longo some no celular (fica o 🤖 e o title) */
+.auto-tag, .off-tag.auto-soon {
+  margin-left: 4px; padding: 1px 5px; border-radius: 6px; white-space: nowrap;
+  font-size: 0.6rem; font-weight: 900; text-transform: none; color: #9cc0ff; background: rgba(79, 140, 255, 0.16);
+}
+.auto-tag i, .off-tag.auto-soon i { font-style: normal; }
+.off-tag.auto-soon b { display: none; font-weight: 900; }
+#sb-list .auto-tag i { display: none; }
+/* placar de aposta individual em duplas: neutro (só a soma da dupla conta) */
+.score-pill.team { background: rgba(255, 255, 255, 0.1); color: var(--muted); }
+.score-pill.team .sc-won { color: var(--text); }
+#sb-list li.team { box-shadow: inset 3px 0 0 var(--tc); }
+
+/* barra das duplas no topo: uma ficha por dupla, a minha primeiro */
+.team-bar { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; min-width: 0; }
+.team-chip {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0;
+  padding: 3px 10px 3px 8px; border-radius: 6px; white-space: nowrap;
+  font-size: 0.76rem; font-weight: 800; color: var(--text);
+  background: rgba(9, 14, 27, 0.82); border: 1px solid color-mix(in srgb, var(--tc) 50%, transparent); box-shadow: inset 3px 0 0 var(--tc);
+}
+.team-chip.mine { border-color: var(--tc); background: color-mix(in srgb, var(--tc) 16%, rgba(9, 14, 27, 0.88)); }
+.team-chip .team-shape { margin-right: 0; }
+.team-chip .tc-name { color: var(--tc); font-weight: 900; overflow: hidden; text-overflow: ellipsis; max-width: 140px; }
+.team-chip .heart { width: 12px; height: 12px; }
+.team-chip .lives-num { font-size: 0.74rem; margin-left: 2px; }
+.team-chip .tc-status, .team-chip .tc-short { color: var(--muted); font-weight: 800; }
+.team-chip.under .tc-status, .team-chip.under .tc-short { color: #ffd58a; }
+.team-chip.hit .tc-status, .team-chip.hit .tc-short { color: #4ade80; }
+.team-chip.over .tc-status, .team-chip.over .tc-short { color: #ff7a88; }
+/* versão curta do que falta ("faltam 1", "✓"): só no celular (em pé: nas fichas das outras duplas; deitado: em todas) */
+.team-chip .tc-short { display: none; }
+.team-chip.out { opacity: 0.5; filter: grayscale(0.8); }
+.pill.talk { background: rgba(255, 255, 255, 0.07); color: var(--text); }
+
+/* JINX: as cartas dos parceiros que se anularam ganham um 🤞 (alegre, sem cara de erro) */
+.trick-card.jinx.cancelled { opacity: 0.7; filter: grayscale(0.35); }
+.trick-jinx {
+  position: absolute; right: -10px; top: -12px; z-index: 2; font-size: clamp(16px, 2cqw, 22px); line-height: 1;
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.6)); animation: pop 0.5s cubic-bezier(0.2, 1.5, 0.3, 1) 0.1s backwards;
+}
+
+/* resumo da rodada: a dupla colorida pelo resultado, os parceiros em cinza embaixo, quem cobriu quem */
+.modal tr.team-row td:first-child { box-shadow: inset 3px 0 0 var(--tc); padding-left: 9px; color: var(--tc); white-space: nowrap; }
+.modal tr.team-row.hit td { background: rgba(47, 191, 113, 0.07); }
+.modal tr.team-row.miss td { background: rgba(255, 92, 108, 0.07); }
+.modal tr.team-row.elim td { background: rgba(255, 92, 108, 0.13); }
+.modal tr.member td { padding-top: 2px; padding-bottom: 2px; color: var(--muted); font-size: 0.85rem; font-weight: 600; }
+.modal tr.member td:first-child { padding-left: 24px; font-weight: 700; }
+.modal tr.cover td { padding: 2px 6px 6px 24px; text-align: left; color: #9fe7bf; font-size: 0.82rem; font-weight: 700; max-width: none; white-space: normal; }
+.meld-tag { margin-left: 4px; }
+
+/* fim da partida: dupla(s) vencedora(s) e o placar das duplas */
+.end-you { margin: 6px 0 0; color: var(--accent); font-weight: 800; }
+.end-teams { list-style: none; padding: 0; margin: 14px 0 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.end-team {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: auto auto; column-gap: 10px; align-items: center;
+  min-width: 210px; max-width: 100%; padding: 8px 14px 8px 12px; border-radius: 6px; text-align: left;
+  background: rgba(16, 24, 40, 0.96); border: 1px solid color-mix(in srgb, var(--tc) 45%, transparent); box-shadow: inset 4px 0 0 var(--tc);
+  animation: fade-up 0.5s 0.5s backwards;
+}
+.end-team.win { background: color-mix(in srgb, var(--tc) 20%, rgba(16, 24, 40, 0.96)); border-color: var(--tc); box-shadow: inset 4px 0 0 var(--tc), 0 0 24px color-mix(in srgb, var(--tc) 40%, transparent); }
+.end-team .team-shape { grid-row: 1 / 3; font-size: 1.5rem; margin: 0; }
+.end-team b { color: var(--tc); font-weight: 900; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.end-team small { grid-column: 2; color: var(--muted); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.end-team .et-lives { grid-column: 3; grid-row: 1 / 3; font-family: var(--display); font-weight: 700; color: #ffb3bb; white-space: nowrap; }
+.end-card.team { box-shadow: inset 4px 0 0 var(--tc); }
+.end-card.team.me { box-shadow: inset 4px 0 0 var(--tc), inset 0 0 0 1px rgba(79, 140, 255, 0.6); }
+.end-card.team .end-lives { color: var(--tc); font-weight: 800; }
+
+/* computador: a barra das duplas é uma linha a mais no topo, e o crachá de cima da mesa (sempre o do
+   parceiro) com a etiqueta "parceiro" subia para baixo dela (o crachá passa 4% da altura da mesa da
+   borda de cima). Com duplas a mesa inteira desce essa medida, para a folga de baixo da área da
+   mesa (lá não tem assento: o meu crachá fica no rodapé); os assentos não mudam de lugar entre si.
+   O placar e a faixa "Assistindo" descem para baixo da barra em app.js (fitTeamTop). */
+@media (min-width: 701px) and (min-height: 521px) {
+  #screen-game.has-teams .table { top: calc(4cqh + 4px); }
+}
+
+/* sair no meio de um jogo em duplas: o lugar vira piloto automático (não é eliminação) */
+.quit-dialog .quit-team { display: none; }
+.quit-dialog.team:not(.spectator) .quit-player { display: none; }
+.quit-dialog.team:not(.spectator) .quit-team { display: block; }
+
+/* celulares: barra das duplas enxuta (só o meu nome; um coração + número) e crachás compactos */
+@media (max-width: 700px), (max-height: 520px) {
+  .team-bar { gap: 4px; }
+  .team-chip { gap: 4px; padding: 2px 7px 2px 6px; font-size: 0.66rem; }
+  .team-chip:not(.mine) .tc-name { display: none; }
+  .team-chip:not(.mine) .tc-status { display: none; }
+  .team-chip:not(.mine) .tc-short { display: inline; }
+  .team-chip .tc-name { max-width: 90px; }
+  .team-chip .lives .heart:not(:first-child) { display: none; }
+  .team-chip .lives .heart:first-child path { fill: #ff4d5e; stroke: none; }
+  .team-chip .heart { width: 11px; height: 11px; }
+  .team-chip .lives-num { font-size: 0.66rem; }
+  .talk-name { display: none; }
+  .seat .partner-tag { font-size: 0.48rem; padding: 0 5px; }
+  .seat .team-shape { margin-right: 1px; font-size: 0.65rem; }
+  .seat .auto-tag i, .seat .off-tag.auto-soon i { display: none; }
+  .seat .off-tag.auto-soon b { display: inline; }
+  .seat .auto-tag, .seat .off-tag.auto-soon { margin-left: 0; font-size: 0.5rem; padding: 0 4px; }
+  .seat-badge.team, .me-badge.team { outline-offset: 1px; }
+  .modal tr.member td:first-child, .modal tr.cover td { padding-left: 14px; }
+  .modal tr.member td { font-size: 0.74rem; }
+  .modal tr.cover td { font-size: 0.74rem; }
+  .team-cards { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; }
+  .team-card { padding: 6px 8px; }
+  .end-team { min-width: 0; width: 100%; }
+}
+/* celular deitado: a barra das duplas fica logo abaixo da linha do topo, à esquerda dos botões fixos,
+   com todas as fichas curtas (forma, vidas e o que falta). Se ainda assim alguma ficha cair embaixo
+   dos botões (3-4 duplas em tela estreita), a barra desce para baixo deles e vai até a borda direita
+   (app.js: fitTeamTop) */
+@media (max-height: 520px) and (orientation: landscape) {
+  .team-bar { justify-content: flex-start; margin-right: calc(-140px - env(safe-area-inset-right)); }
+  .team-chip .tc-name, .team-chip .tc-status { display: none; }
+  .team-chip .tc-short { display: inline; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .team-card, .end-team { animation: none; }
+}
